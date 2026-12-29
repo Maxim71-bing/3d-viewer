@@ -1,8 +1,8 @@
 const STORAGE_KEY = 'orthosight_gemini_api_keys';
-const ORCA_STORAGE_KEY = 'orthosight_orcarouter_api_keys';
-const PROVIDER_MODE_KEY = 'orthosight_ai_provider_mode';
+const OPENROUTER_STORAGE_KEY = 'orthosight_openrouter_api_keys';
+const PROVIDER_PRIORITY_KEY = 'orthosight_provider_priority';
 
-export type AIProviderMode = 'orcarouter_first' | 'orcarouter_only' | 'gemini_only';
+export type ProviderPriority = 'openrouter_first' | 'gemini_first' | 'openrouter_only';
 
 export function parseApiKeysInput(raw: string): string[] {
   return Array.from(
@@ -49,42 +49,42 @@ export function saveApiKeys(keys: string[]): string[] {
   return writeKeyList(STORAGE_KEY, keys);
 }
 
-export function getSavedOrcaApiKeys(): string[] {
-  return readKeyList(ORCA_STORAGE_KEY);
+export function getSavedOpenRouterKeys(): string[] {
+  return readKeyList(OPENROUTER_STORAGE_KEY);
 }
 
-export function saveOrcaApiKeys(keys: string[]): string[] {
-  return writeKeyList(ORCA_STORAGE_KEY, keys);
+export function saveOpenRouterKeys(keys: string[]): string[] {
+  return writeKeyList(OPENROUTER_STORAGE_KEY, keys);
 }
 
 export function getTotalSavedApiKeyCount(): number {
-  return getSavedOrcaApiKeys().length + getSavedApiKeys().length;
+  return getSavedOpenRouterKeys().length + getSavedApiKeys().length;
 }
 
-export function getAIProviderMode(): AIProviderMode {
+export function getProviderPriority(): ProviderPriority {
   try {
-    const val = localStorage.getItem(PROVIDER_MODE_KEY);
+    const val = localStorage.getItem(PROVIDER_PRIORITY_KEY);
     if (
-      val === 'orcarouter_first' ||
-      val === 'orcarouter_only' ||
-      val === 'gemini_only'
+      val === 'openrouter_first' ||
+      val === 'gemini_first' ||
+      val === 'openrouter_only'
     ) {
       return val;
     }
   } catch {
     // Ignore storage errors
   }
-  return 'orcarouter_first';
+  return 'openrouter_first';
 }
 
-export function saveAIProviderMode(mode: AIProviderMode): AIProviderMode {
+export function saveProviderPriority(priority: ProviderPriority): ProviderPriority {
   try {
-    localStorage.setItem(PROVIDER_MODE_KEY, mode);
+    localStorage.setItem(PROVIDER_PRIORITY_KEY, priority);
     window.dispatchEvent(new CustomEvent('orthosight-api-keys-changed'));
   } catch {
     // Ignore storage errors
   }
-  return mode;
+  return priority;
 }
 
 export function maskApiKey(key: string): string {

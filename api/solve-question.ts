@@ -1,22 +1,28 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
-  getOpenAIStrictJsonSchema,
+  getOpenRouterStrictJsonSchema,
   getQuestionResponseJsonSchema,
   type QuestionSolution,
   QuestionSolutionSchema,
 } from '../src/ai/questionSchema.js';
 
-type ProviderMode = 'orcarouter_first' | 'orcarouter_only' | 'gemini_only';
+type ProviderPriority = 'openrouter_first' | 'gemini_first' | 'openrouter_only';
 
-const ORCAROUTER_ENDPOINT = 'https://api.orcarouter.ai/v1/chat/completions';
-const ORCAROUTER_FREE_MODEL = 'deepseek/deepseek-v4.1-flash-1214-free';
+const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+
+const OPENROUTER_FREE_SLOTS = [
+  'nvidia/nemotron-3.5-super-vl:free',
+  'google/gemma-4-31b-it:free',
+  'google/gemma-4-26b-a4b-it:free',
+  'openrouter/free',
+] as const;
 
 interface ModelSlot {
   model: string;
   thinkingLevel?: ThinkingLevel;
 }
 
-// Active high-capability lineup (excluding deprecated 3.5-flash/2.5-pro and weak 3.1-flash-lite)
+// Active high-capability Gemini lineup (excluding deprecated 3.5-flash/2.5-pro and weak 3.1-flash-lite)
 const MODEL_SLOTS: ModelSlot[] = [
   { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.MEDIUM },
   { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.MEDIUM },
@@ -24,13 +30,14 @@ const MODEL_SLOTS: ModelSlot[] = [
   { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.LOW },
 ];
 
+const orModelCooldown = new Map<string, number>();
+const orKeyCooldown = new Map<string, number>();
+let orModelCursor = 0;
+let orKeyCursor = 0;
+
 const keyCooldownMap = new Map<string, number>();
 const modelCooldownMap = new Map<string, number>();
 let keyCursor = 0;
-
-const orcaKeyCooldownMap = new Map<string, number>();
-let orcaGlobalCooldownUntil = 0;
-let orcaKeyCursor = 0;
 
 const SYSTEM_PROMPT = `You are an expert Engineering Graphics & Descriptive Geometry solver.
 Analyze the uploaded textbook question image and extract a structured JSON specification matching the provided schema.
@@ -65,102 +72,6 @@ CRITICAL COORDINATE & UNIT RULES:
    - Set \`openDevelopment: true\` if the question asks for development of surfaces.
    - Set \`openIsometric: true\` for isometric / combined isometric questions.`;
 
-interface OrcaErrorBody {
-  error?: {
-    code?: string;
-    message?: string;
-    metadata?: {
-      reason?: string;
-      retry_after_seconds?: number;
-      buy_credits_url?: string;
-    };
-  };
-}
-
-class OrcaRouterError extends Error {
-  status: number;
-  reason: string;
-  retryAfterSec: number;
-
-  constructor(message: string, status: number, reason: string, retryAfterSec: number) {
-    super(message);
-    this.status = status;
-    this.reason = reason;
-    this.retryAfterSec = retryAfterSec;
-  }
-}
-
-async function callOrcaRouter(
-  apiKey: string,
-  imageBase64: string,
-  mimeType: string,
-  promptHint: string,
-  strictSchema: Record<string, unknown>
-): Promise<QuestionSolution> {
-  if (!ORCAROUTER_FREE_MODEL.endsWith('-free')) {
-    throw new Error('Safety guard: OrcaRouter model ID must end with -free.');
-  }
-
-  const res = await fetch(ORCAROUTER_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: ORCAROUTER_FREE_MODEL,
-      reasoning_effort: 'medium',
-      response_format: {
-        type: 'json_schema',
-        json_schema: {
-          name: 'orthosight_question_solution',
-          strict: true,
-          schema: strictSchema,
-        },
-      },
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: promptHint
-                ? `Extract the engineering drawing specification from this image.\nHint: ${promptHint}`
-                : 'Extract the engineering drawing specification from this image.',
-            },
-            {
-              type: 'image_url',
-              image_url: { url: `data:${mimeType};base64,${imageBase64}` },
-            },
-          ],
-        },
-      ],
-    }),
-  });
-
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as OrcaErrorBody;
-    const reason = body.error?.metadata?.reason ?? '';
-    const retryAfter =
-      body.error?.metadata?.retry_after_seconds ??
-      Number(res.headers.get('Retry-After') || 0);
-    throw new OrcaRouterError(
-      body.error?.message || `OrcaRouter HTTP ${res.status}`,
-      res.status,
-      reason,
-      Number.isFinite(retryAfter) ? retryAfter : 0
-    );
-  }
-
-  const json = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const rawContent = json.choices?.[0]?.message?.content ?? '';
-  const cleaned = rawContent.replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
-  return QuestionSolutionSchema.parse(JSON.parse(cleaned));
-}
-
 function getErrorStatus(err: unknown): number | null {
   if (!err || typeof err !== 'object') return null;
   const status = (err as { status?: unknown }).status;
@@ -171,7 +82,10 @@ function getErrorStatus(err: unknown): number | null {
   return null;
 }
 
-function getConfiguredKeys(multiEnv: string | undefined, singleEnv: string | undefined): string[] {
+function getConfiguredKeys(
+  multiEnv: string | undefined,
+  singleEnv: string | undefined
+): string[] {
   return `${multiEnv ?? ''},${singleEnv ?? ''}`
     .split(',')
     .map((k) => k.trim())
@@ -195,190 +109,144 @@ function sendJson(res: ApiRes, code: number, body: unknown) {
   res.end?.(JSON.stringify(body));
 }
 
-export default async function handler(
-  req: {
-    method?: string;
-    body?: {
-      imageBase64?: string;
-      mimeType?: string;
-      promptHint?: string;
-      providerMode?: ProviderMode;
-      orcaKeys?: string[];
-      apiKeys?: string[];
-      preferredModel?: string;
-    };
-  },
-  res: ApiRes
-) {
-  if (req.method !== 'POST') {
-    return sendJson(res, 405, { error: 'Method not allowed' });
-  }
+async function tryOpenRouterPool(
+  keys: string[],
+  imageBase64: string,
+  mimeType: string,
+  promptHint: string,
+  strictSchema: Record<string, unknown>,
+  diagnostics: string[]
+): Promise<{ solution: QuestionSolution; modelId: string; usedModel: string } | null> {
+  if (keys.length === 0) return null;
 
-  const providerMode: ProviderMode =
-    req.body?.providerMode === 'orcarouter_only' ||
-    req.body?.providerMode === 'gemini_only'
-      ? req.body.providerMode
-      : 'orcarouter_first';
+  const startKey = orKeyCursor % keys.length;
+  orKeyCursor = (orKeyCursor + 1) % keys.length;
+  const startModel = orModelCursor % OPENROUTER_FREE_SLOTS.length;
+  orModelCursor = (orModelCursor + 1) % OPENROUTER_FREE_SLOTS.length;
 
-  const clientOrcaKeys = Array.isArray(req.body?.orcaKeys)
-    ? req.body.orcaKeys
-        .filter((k): k is string => typeof k === 'string')
-        .map((k) => k.trim())
-        .filter(Boolean)
-    : [];
-  const orcaKeys =
-    clientOrcaKeys.length > 0
-      ? clientOrcaKeys
-      : getConfiguredKeys(process.env.ORCAROUTER_API_KEYS, process.env.ORCAROUTER_API_KEY);
-
-  const clientGeminiKeys = Array.isArray(req.body?.apiKeys)
-    ? req.body.apiKeys
-        .filter((k): k is string => typeof k === 'string')
-        .map((k) => k.trim())
-        .filter(Boolean)
-    : [];
-  const geminiKeys =
-    clientGeminiKeys.length > 0
-      ? clientGeminiKeys
-      : getConfiguredKeys(process.env.GEMINI_API_KEYS, process.env.GEMINI_API_KEY);
-
-  if (providerMode === 'orcarouter_only' && orcaKeys.length === 0) {
-    return sendJson(res, 400, {
-      error:
-        'No OrcaRouter API keys configured. Click "API Keys" in the top toolbar to add your OrcaRouter key(s).',
-    });
-  }
-  if (providerMode === 'gemini_only' && geminiKeys.length === 0) {
-    return sendJson(res, 400, {
-      error:
-        'No Gemini API keys configured. Click "API Keys" in the top toolbar to add your Gemini key(s).',
-    });
-  }
-  if (orcaKeys.length === 0 && geminiKeys.length === 0) {
-    return sendJson(res, 400, {
-      error:
-        'No OrcaRouter or Gemini API keys configured. Click "API Keys" in the top toolbar to add your key(s).',
-    });
-  }
-
-  const {
-    imageBase64,
-    mimeType = 'image/webp',
-    promptHint = '',
-    preferredModel,
-  } = req.body ?? {};
-  if (!imageBase64) {
-    return sendJson(res, 400, { error: 'Missing imageBase64 in request body.' });
-  }
-
-  let lastError: unknown = null;
-  const diagnostics: string[] = [];
   const now = Date.now();
-  let accessDeniedNotice: string | null = null;
 
-  // --- Provider 1: OrcaRouter Adapter (Free DeepSeek V4.1 Flash) ---
-  if (providerMode !== 'gemini_only' && orcaKeys.length > 0 && orcaGlobalCooldownUntil <= now) {
-    const strictSchema = getOpenAIStrictJsonSchema();
-    const startOrcaIdx = orcaKeyCursor % orcaKeys.length;
-    orcaKeyCursor = (orcaKeyCursor + 1) % orcaKeys.length;
+  for (let kStep = 0; kStep < keys.length; kStep++) {
+    const kIdx = (startKey + kStep) % keys.length;
+    const apiKey = keys[kIdx];
+    if ((orKeyCooldown.get(apiKey) ?? 0) > now) continue;
 
-    for (let attempt = 0; attempt < orcaKeys.length; attempt++) {
-      const kIdx = (startOrcaIdx + attempt) % orcaKeys.length;
-      const key = orcaKeys[kIdx];
-      if ((orcaKeyCooldownMap.get(key) ?? 0) > Date.now()) {
-        continue;
-      }
+    for (let mStep = 0; mStep < OPENROUTER_FREE_SLOTS.length; mStep++) {
+      const model =
+        OPENROUTER_FREE_SLOTS[(startModel + mStep) % OPENROUTER_FREE_SLOTS.length];
+      if ((orModelCooldown.get(model) ?? 0) > Date.now()) continue;
 
       try {
-        const solution = await callOrcaRouter(
-          key,
-          imageBase64,
-          mimeType,
-          promptHint,
-          strictSchema
-        );
-        return sendJson(res, 200, {
-          solution,
-          modelId: ORCAROUTER_FREE_MODEL,
-          usedModel: `${ORCAROUTER_FREE_MODEL} (key #${kIdx + 1})`,
+        const res = await fetch(OPENROUTER_URL, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            'HTTP-Referer': process.env.APP_URL ?? 'https://orthosight-3d.local',
+            'X-Title': 'OrthoSight 3D',
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 4096,
+            provider: { require_parameters: true },
+            plugins: [{ id: 'response-healing' }],
+            response_format: {
+              type: 'json_schema',
+              json_schema: {
+                name: 'orthosight_question_solution',
+                strict: true,
+                schema: strictSchema,
+              },
+            },
+            messages: [
+              { role: 'system', content: SYSTEM_PROMPT },
+              {
+                role: 'user',
+                content: [
+                  {
+                    type: 'text',
+                    text: promptHint
+                      ? `Extract the engineering drawing specification from this image.\nHint: ${promptHint}`
+                      : 'Extract the engineering drawing specification from this image.',
+                  },
+                  {
+                    type: 'image_url',
+                    image_url: { url: `data:${mimeType};base64,${imageBase64}` },
+                  },
+                ],
+              },
+            ],
+          }),
         });
+
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => ({}))) as {
+            error?: { message?: string; metadata?: { limit_source?: string } };
+          };
+          const limitSource = errBody.error?.metadata?.limit_source ?? '';
+          const msg = errBody.error?.message ?? `HTTP ${res.status}`;
+          diagnostics.push(
+            `${model}[OR#${kIdx + 1}]: ${res.status}${limitSource ? `/${limitSource}` : ''} ${msg.slice(0, 100)}`
+          );
+
+          if (res.status === 429 && limitSource === 'openrouter_free_tier_per_minute') {
+            const resetMs = Number(res.headers.get('X-RateLimit-Reset') || 0);
+            orKeyCooldown.set(apiKey, resetMs > Date.now() ? resetMs : Date.now() + 60_000);
+            break; // Shared account cap hit -> skip remaining :free models on this key
+          }
+          if (res.status === 402 || res.status === 401) {
+            orKeyCooldown.set(apiKey, Date.now() + 300_000);
+            break; // Credit/auth issue on this key
+          }
+          if (res.status === 429 || res.status === 502 || res.status === 503) {
+            orModelCooldown.set(model, Date.now() + 45_000);
+            continue; // Upstream provider saturated -> rotate to next model
+          }
+          // 404 (require_parameters unsatisfied) or 400 -> skip model slot
+          continue;
+        }
+
+        const data = (await res.json()) as {
+          model?: string;
+          choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
+        };
+        const choice = data.choices?.[0];
+        if (!choice?.message?.content || choice.finish_reason === 'length') {
+          diagnostics.push(
+            `${model}[OR#${kIdx + 1}]: ${choice?.finish_reason === 'length' ? 'truncated(length)' : 'empty'}`
+          );
+          continue;
+        }
+
+        const cleaned = choice.message.content
+          .replace(/^```(?:json)?\s*|\s*```$/g, '')
+          .trim();
+        const solution = QuestionSolutionSchema.parse(JSON.parse(cleaned));
+        const resolvedModel = data.model ?? model;
+        return {
+          solution,
+          modelId: resolvedModel,
+          usedModel: `${resolvedModel} (OR #${kIdx + 1})`,
+        };
       } catch (err) {
-        lastError = err;
-        const orcaErr = err instanceof OrcaRouterError ? err : null;
-        const reason = orcaErr?.reason ?? '';
-        const status = orcaErr?.status ?? getErrorStatus(err) ?? 'ERR';
         const msg = err instanceof Error ? err.message : String(err);
-        diagnostics.push(
-          `${ORCAROUTER_FREE_MODEL}[key#${kIdx + 1}]: ${status}${reason ? `/${reason}` : ''} ${msg.slice(0, 120)}`
-        );
-        console.error(
-          '[solve-question][orcarouter]',
-          `key#${kIdx + 1}`,
-          status,
-          reason,
-          msg
-        );
-
-        if (reason === 'err_free_rate') {
-          if (orcaErr && orcaErr.retryAfterSec > 0) {
-            orcaKeyCooldownMap.set(key, Date.now() + orcaErr.retryAfterSec * 1000);
-            continue;
-          }
-          // Upstream free channel saturated: 15s global cooldown and fail over to Gemini
-          orcaGlobalCooldownUntil = Date.now() + 15_000;
-          break;
-        }
-
-        if (reason === 'err_free_prompt_cap' || status === 400) {
-          const canFallbackToGemini =
-            providerMode === 'orcarouter_first' && geminiKeys.length > 0;
-          if (canFallbackToGemini) {
-            break;
-          }
-          return sendJson(res, 400, {
-            error: 'Image exceeded OrcaRouter free prompt cap.',
-            retryWithSmallerImage: true,
-            diagnostics,
-          });
-        }
-
-        if (reason === 'err_free_access_denied') {
-          orcaKeyCooldownMap.set(key, Date.now() + 3_600_000);
-          accessDeniedNotice =
-            'Link an established GitHub account in OrcaRouter to unlock free DeepSeek V4.1 Flash access.';
-          continue;
-        }
-
-        if (status === 429) {
-          orcaKeyCooldownMap.set(key, Date.now() + 60_000);
-          continue;
-        }
+        diagnostics.push(`${model}[OR#${kIdx + 1}]: ERR ${msg.slice(0, 100)}`);
+        continue;
       }
     }
   }
+  return null;
+}
 
-  if (providerMode === 'orcarouter_only') {
-    return sendJson(res, 502, {
-      error:
-        accessDeniedNotice ??
-        (lastError instanceof Error
-          ? lastError.message
-          : 'All OrcaRouter free slots failed or are in cooldown.'),
-      diagnostics,
-    });
-  }
-
-  // --- Provider 2: Gemini Fallback Pool ---
-  if (geminiKeys.length === 0) {
-    return sendJson(res, 502, {
-      error:
-        accessDeniedNotice ??
-        (lastError instanceof Error
-          ? lastError.message
-          : 'OrcaRouter failed and no Gemini fallback keys are configured.'),
-      diagnostics,
-    });
-  }
+async function tryGeminiPool(
+  geminiKeys: string[],
+  imageBase64: string,
+  mimeType: string,
+  promptHint: string,
+  preferredModel: string | undefined,
+  diagnostics: string[]
+): Promise<{ solution: QuestionSolution; modelId: string; usedModel: string } | null> {
+  if (geminiKeys.length === 0) return null;
 
   const preferredSlot = preferredModel
     ? MODEL_SLOTS.find((s) => s.model === preferredModel)
@@ -390,6 +258,7 @@ export default async function handler(
   const jsonSchema = getQuestionResponseJsonSchema();
   const startKeyIdx = keyCursor % geminiKeys.length;
   keyCursor = (keyCursor + 1) % geminiKeys.length;
+  const now = Date.now();
 
   for (let mAttempt = 0; mAttempt < orderedSlots.length; mAttempt++) {
     const slot = orderedSlots[mAttempt];
@@ -440,16 +309,17 @@ export default async function handler(
         const parsedJson = JSON.parse(rawText);
         const solution = QuestionSolutionSchema.parse(parsedJson);
 
-        return sendJson(res, 200, {
+        return {
           solution,
           modelId: slot.model,
           usedModel: `${slot.model} (key #${kIdx + 1})`,
-        });
+        };
       } catch (err) {
-        lastError = err;
         const status = getErrorStatus(err);
         const msg = err instanceof Error ? err.message : String(err);
-        diagnostics.push(`${slot.model}[key#${kIdx + 1}]: ${status ?? 'ERR'} ${msg.slice(0, 120)}`);
+        diagnostics.push(
+          `${slot.model}[key#${kIdx + 1}]: ${status ?? 'ERR'} ${msg.slice(0, 120)}`
+        );
         console.error('[solve-question]', slot.model, `key#${kIdx + 1}`, status, msg);
 
         if (status === 503) {
@@ -465,11 +335,135 @@ export default async function handler(
     }
   }
 
+  return null;
+}
+
+export default async function handler(
+  req: {
+    method?: string;
+    body?: {
+      imageBase64?: string;
+      mimeType?: string;
+      promptHint?: string;
+      providerPriority?: ProviderPriority;
+      openRouterKeys?: string[];
+      geminiKeys?: string[];
+      apiKeys?: string[];
+      preferredModel?: string;
+    };
+  },
+  res: ApiRes
+) {
+  if (req.method !== 'POST') {
+    return sendJson(res, 405, { error: 'Method not allowed' });
+  }
+
+  const providerPriority: ProviderPriority =
+    req.body?.providerPriority === 'gemini_first' ||
+    req.body?.providerPriority === 'openrouter_only'
+      ? req.body.providerPriority
+      : 'openrouter_first';
+
+  const clientOpenRouterKeys = Array.isArray(req.body?.openRouterKeys)
+    ? req.body.openRouterKeys
+        .filter((k): k is string => typeof k === 'string')
+        .map((k) => k.trim())
+        .filter(Boolean)
+    : [];
+  const openRouterKeys =
+    clientOpenRouterKeys.length > 0
+      ? clientOpenRouterKeys
+      : getConfiguredKeys(
+          process.env.OPENROUTER_API_KEYS,
+          process.env.OPENROUTER_API_KEY
+        );
+
+  const rawClientGemini = Array.isArray(req.body?.geminiKeys)
+    ? req.body.geminiKeys
+    : Array.isArray(req.body?.apiKeys)
+      ? req.body.apiKeys
+      : [];
+  const clientGeminiKeys = rawClientGemini
+    .filter((k): k is string => typeof k === 'string')
+    .map((k) => k.trim())
+    .filter(Boolean);
+  const geminiKeys =
+    clientGeminiKeys.length > 0
+      ? clientGeminiKeys
+      : getConfiguredKeys(process.env.GEMINI_API_KEYS, process.env.GEMINI_API_KEY);
+
+  if (providerPriority === 'openrouter_only' && openRouterKeys.length === 0) {
+    return sendJson(res, 400, {
+      error:
+        'No OpenRouter API keys configured. Click "API Keys" in the top toolbar to add your sk-or-v1- key(s).',
+    });
+  }
+  if (openRouterKeys.length === 0 && geminiKeys.length === 0) {
+    return sendJson(res, 400, {
+      error:
+        'No OpenRouter or Gemini API keys configured. Click "API Keys" in the top toolbar to add your key(s).',
+    });
+  }
+
+  const {
+    imageBase64,
+    mimeType = 'image/webp',
+    promptHint = '',
+    preferredModel,
+  } = req.body ?? {};
+  if (!imageBase64) {
+    return sendJson(res, 400, { error: 'Missing imageBase64 in request body.' });
+  }
+
+  const diagnostics: string[] = [];
+  const strictSchema = getOpenRouterStrictJsonSchema();
+
+  if (providerPriority === 'gemini_first') {
+    const geminiResult = await tryGeminiPool(
+      geminiKeys,
+      imageBase64,
+      mimeType,
+      promptHint,
+      preferredModel,
+      diagnostics
+    );
+    if (geminiResult) return sendJson(res, 200, geminiResult);
+
+    const orResult = await tryOpenRouterPool(
+      openRouterKeys,
+      imageBase64,
+      mimeType,
+      promptHint,
+      strictSchema,
+      diagnostics
+    );
+    if (orResult) return sendJson(res, 200, orResult);
+  } else {
+    const orResult = await tryOpenRouterPool(
+      openRouterKeys,
+      imageBase64,
+      mimeType,
+      promptHint,
+      strictSchema,
+      diagnostics
+    );
+    if (orResult) return sendJson(res, 200, orResult);
+
+    if (providerPriority !== 'openrouter_only') {
+      const geminiResult = await tryGeminiPool(
+        geminiKeys,
+        imageBase64,
+        mimeType,
+        promptHint,
+        preferredModel,
+        diagnostics
+      );
+      if (geminiResult) return sendJson(res, 200, geminiResult);
+    }
+  }
+
   return sendJson(res, 502, {
-    error:
-      lastError instanceof Error
-        ? lastError.message
-        : 'All AI solver slots failed or are in cooldown.',
+    error: 'All AI solver slots failed or are in cooldown.',
     diagnostics,
   });
 }

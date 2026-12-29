@@ -136,3 +136,5 @@ export function getOpenAIStrictJsonSchema(): Record<string, unknown> {
   delete raw.$schema;
   return enforceStrictObjectSchema(raw) as Record<string, unknown>;
 }
+
+export const getOpenRouterStrictJsonSchema = getOpenAIStrictJsonSchema;
