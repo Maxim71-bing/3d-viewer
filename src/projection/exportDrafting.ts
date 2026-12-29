@@ -1,7 +1,13 @@
 import { jsPDF } from 'jspdf';
 import { buildSolidAsset, disposeSolidAsset } from '../geometry/parametricSolids';
-import type { DraftingSettings, SectionPlaneState, SolidEntity } from '../types/scene';
+import type {
+  DraftingSettings,
+  SectionPlaneState,
+  SolidEntity,
+  StepperState,
+} from '../types/scene';
 import { buildSolidWorldMatrix, computeExactDualHLR } from './hlrProjection';
+import { computeMultiStageLayout } from './multiStageLayout';
 
 interface ProjectedLabel {
   text: string;
@@ -37,8 +43,116 @@ function collectProjectedLabels(solids: SolidEntity[]): {
 export function buildDraftingSVGString(
   solids: SolidEntity[],
   sectionPlane: SectionPlaneState,
-  drafting: DraftingSettings
+  drafting: DraftingSettings,
+  stepper?: StepperState
 ): string {
+  if (stepper?.enabled && stepper?.showAllStagesIn2D && stepper.stages.length > 0) {
+    const layout = computeMultiStageLayout(solids, sectionPlane, stepper);
+    const minX = layout.totalMinX - 20;
+    const maxX = layout.totalMaxX + 20;
+    const frontTopY = Math.max(layout.maxFrontY, 75) + 22;
+    const topBottomZ = Math.max(layout.maxTopZ, 75) + 22;
+    const padX = 18;
+    const xyY = frontTopY + 14;
+    const width = maxX - minX + padX * 2;
+    const height = xyY + topBottomZ + 28;
+    const toSvgX = (x: number) => x - minX + padX;
+    const toFrontSvgY = (y: number) => xyY - y;
+    const toTopSvgY = (z: number) => xyY + z;
+
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    const lines: string[] = [];
+    lines.push(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width.toFixed(2)} ${height.toFixed(2)}" width="${(width * 3.78).toFixed(0)}" height="${(height * 3.78).toFixed(0)}">`
+    );
+    lines.push(`<rect x="0" y="0" width="${width.toFixed(2)}" height="${height.toFixed(2)}" fill="#ffffff" />`);
+    lines.push(`<style>
+      .vis { stroke: #111827; stroke-width: 0.65; stroke-linecap: round; fill: none; }
+      .hid { stroke: #475569; stroke-width: 0.42; stroke-dasharray: 2.2 1.5; stroke-linecap: round; fill: none; }
+      .hatch { stroke: #dc2626; stroke-width: 0.3; fill: none; }
+      .proj { stroke: #94a3b8; stroke-width: 0.25; stroke-dasharray: 1.4 1.4; fill: none; }
+      .locus { stroke: #6366f1; stroke-width: 0.25; stroke-dasharray: 1.8 1.4; fill: none; }
+      .xy { stroke: #0f172a; stroke-width: 0.75; fill: none; }
+      .lbl { font-family: 'IBM Plex Mono', monospace; font-size: 3.8px; fill: #0f172a; }
+      .title { font-family: 'Inter', sans-serif; font-size: 4.2px; font-weight: 600; fill: #334155; }
+    </style>`);
+
+    lines.push(
+      `<line class="xy" x1="${(padX * 0.5).toFixed(2)}" y1="${xyY.toFixed(2)}" x2="${(width - padX * 0.5).toFixed(2)}" y2="${xyY.toFixed(2)}" />`
+    );
+    lines.push(`<text class="title" x="${(padX * 0.5).toFixed(2)}" y="${(xyY - 2).toFixed(2)}">X</text>`);
+    lines.push(`<text class="title" x="${(width - padX * 0.5 - 3).toFixed(2)}" y="${(xyY - 2).toFixed(2)}">Y</text>`);
+
+    if (drafting.showProjectors) {
+      for (const l of layout.locusLinesFront) {
+        lines.push(
+          `<line class="locus" x1="${toSvgX(l.x1).toFixed(2)}" y1="${toFrontSvgY(l.y1).toFixed(2)}" x2="${toSvgX(l.x2).toFixed(2)}" y2="${toFrontSvgY(l.y2).toFixed(2)}" />`
+        );
+      }
+      for (const l of layout.locusLinesTop) {
+        lines.push(
+          `<line class="locus" x1="${toSvgX(l.x1).toFixed(2)}" y1="${toTopSvgY(l.y1).toFixed(2)}" x2="${toSvgX(l.x2).toFixed(2)}" y2="${toTopSvgY(l.y2).toFixed(2)}" />`
+        );
+      }
+    }
+
+    for (const col of layout.columns) {
+      const colCenterX = toSvgX((col.minX + col.maxX) * 0.5);
+      lines.push(
+        `<text class="title" x="${colCenterX.toFixed(2)}" y="9" text-anchor="middle">${esc(col.title)}</text>`
+      );
+
+      if (drafting.showProjectors) {
+        for (const v of col.vertices) {
+          const sx = toSvgX(v.x).toFixed(2);
+          lines.push(
+            `<line class="proj" x1="${sx}" y1="${toFrontSvgY(v.yFront).toFixed(2)}" x2="${sx}" y2="${toTopSvgY(v.yTop).toFixed(2)}" />`
+          );
+        }
+      }
+
+      for (const h of col.hlr.front.hatchSegments) {
+        lines.push(
+          `<line class="hatch" x1="${toSvgX(h.x1 + col.offsetX).toFixed(2)}" y1="${toFrontSvgY(h.y1).toFixed(2)}" x2="${toSvgX(h.x2 + col.offsetX).toFixed(2)}" y2="${toFrontSvgY(h.y2).toFixed(2)}" />`
+        );
+      }
+      for (const s of col.hlr.front.segments) {
+        if (s.hidden && !drafting.showHiddenEdges) continue;
+        lines.push(
+          `<line class="${s.hidden ? 'hid' : 'vis'}" x1="${toSvgX(s.x1 + col.offsetX).toFixed(2)}" y1="${toFrontSvgY(s.y1).toFixed(2)}" x2="${toSvgX(s.x2 + col.offsetX).toFixed(2)}" y2="${toFrontSvgY(s.y2).toFixed(2)}" />`
+        );
+      }
+      for (const h of col.hlr.top.hatchSegments) {
+        lines.push(
+          `<line class="hatch" x1="${toSvgX(h.x1 + col.offsetX).toFixed(2)}" y1="${toTopSvgY(h.y1).toFixed(2)}" x2="${toSvgX(h.x2 + col.offsetX).toFixed(2)}" y2="${toTopSvgY(h.y2).toFixed(2)}" />`
+        );
+      }
+      for (const s of col.hlr.top.segments) {
+        if (s.hidden && !drafting.showHiddenEdges) continue;
+        lines.push(
+          `<line class="${s.hidden ? 'hid' : 'vis'}" x1="${toSvgX(s.x1 + col.offsetX).toFixed(2)}" y1="${toTopSvgY(s.y1).toFixed(2)}" x2="${toSvgX(s.x2 + col.offsetX).toFixed(2)}" y2="${toTopSvgY(s.y2).toFixed(2)}" />`
+        );
+      }
+
+      if (drafting.showLabels) {
+        const sub = col.stageIndex === 0 ? '' : `${col.stageIndex}`;
+        for (const v of col.vertices) {
+          lines.push(
+            `<text class="lbl" x="${(toSvgX(v.x) + 1.4).toFixed(2)}" y="${(toFrontSvgY(v.yFront) - 1.4).toFixed(2)}">${esc(`${v.label}${sub}'`)}</text>`
+          );
+          lines.push(
+            `<text class="lbl" x="${(toSvgX(v.x) + 1.4).toFixed(2)}" y="${(toTopSvgY(v.yTop) + 3.6).toFixed(2)}">${esc(`${v.label}${sub}`)}</text>`
+          );
+        }
+      }
+    }
+
+    lines.push('</svg>');
+    return lines.join('\n');
+  }
+
   const hlr = computeExactDualHLR(solids, sectionPlane);
   const { frontLabels, topLabels, projectors } = collectProjectedLabels(solids);
 
@@ -164,9 +278,10 @@ export function buildDraftingSVGString(
 export function downloadDraftingSVG(
   solids: SolidEntity[],
   sectionPlane: SectionPlaneState,
-  drafting: DraftingSettings
+  drafting: DraftingSettings,
+  stepper?: StepperState
 ): void {
-  const svg = buildDraftingSVGString(solids, sectionPlane, drafting);
+  const svg = buildDraftingSVGString(solids, sectionPlane, drafting, stepper);
   const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -179,8 +294,137 @@ export function downloadDraftingSVG(
 export function downloadDraftingPDF(
   solids: SolidEntity[],
   sectionPlane: SectionPlaneState,
-  drafting: DraftingSettings
+  drafting: DraftingSettings,
+  stepper?: StepperState
 ): void {
+  if (stepper?.enabled && stepper?.showAllStagesIn2D && stepper.stages.length > 0) {
+    const layout = computeMultiStageLayout(solids, sectionPlane, stepper);
+    const doc = new jsPDF({
+      orientation: 'landscape',
+      unit: 'mm',
+      format: 'a4',
+    });
+    const pageW = 297;
+    const pageH = 210;
+    const margin = 12;
+
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.5);
+    doc.rect(margin, margin, pageW - margin * 2, pageH - margin * 2);
+
+    const centerX = pageW * 0.5;
+    const xyY = 102;
+    const spanX = Math.max(80, layout.totalMaxX - layout.totalMinX);
+    const midX = (layout.totalMinX + layout.totalMaxX) * 0.5;
+    const scale = Math.min(
+      1.1,
+      250 / Math.max(spanX, 1),
+      72 / Math.max(layout.maxFrontY, 1),
+      72 / Math.max(layout.maxTopZ, 1)
+    );
+
+    const px = (wx: number) => centerX + (wx - midX) * scale;
+    const pfy = (wy: number) => xyY - wy * scale;
+    const pty = (wz: number) => xyY + wz * scale;
+
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.6);
+    doc.line(margin + 6, xyY, pageW - margin - 6, xyY);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(15, 23, 42);
+    doc.text('X', margin + 6, xyY - 2);
+    doc.text('Y', pageW - margin - 9, xyY - 2);
+
+    if (drafting.showProjectors) {
+      doc.setDrawColor(99, 102, 241);
+      doc.setLineWidth(0.18);
+      doc.setLineDashPattern([1.5, 1.2], 0);
+      for (const l of layout.locusLinesFront) {
+        doc.line(px(l.x1), pfy(l.y1), px(l.x2), pfy(l.y2));
+      }
+      for (const l of layout.locusLinesTop) {
+        doc.line(px(l.x1), pty(l.y1), px(l.x2), pty(l.y2));
+      }
+    }
+
+    for (const col of layout.columns) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(51, 65, 85);
+      doc.text(col.title, px((col.minX + col.maxX) * 0.5), margin + 8, { align: 'center' });
+
+      if (drafting.showProjectors) {
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.16);
+        doc.setLineDashPattern([1.1, 1.1], 0);
+        for (const v of col.vertices) {
+          doc.line(px(v.x), pfy(v.yFront), px(v.x), pty(v.yTop));
+        }
+      }
+
+      doc.setDrawColor(220, 38, 38);
+      doc.setLineWidth(0.22);
+      doc.setLineDashPattern([], 0);
+      for (const h of col.hlr.front.hatchSegments) {
+        doc.line(px(h.x1 + col.offsetX), pfy(h.y1), px(h.x2 + col.offsetX), pfy(h.y2));
+      }
+      for (const h of col.hlr.top.hatchSegments) {
+        doc.line(px(h.x1 + col.offsetX), pty(h.y1), px(h.x2 + col.offsetX), pty(h.y2));
+      }
+
+      if (drafting.showHiddenEdges) {
+        doc.setDrawColor(71, 85, 105);
+        doc.setLineWidth(0.3);
+        doc.setLineDashPattern([1.8, 1.2], 0);
+        for (const s of col.hlr.front.segments) {
+          if (s.hidden) doc.line(px(s.x1 + col.offsetX), pfy(s.y1), px(s.x2 + col.offsetX), pfy(s.y2));
+        }
+        for (const s of col.hlr.top.segments) {
+          if (s.hidden) doc.line(px(s.x1 + col.offsetX), pty(s.y1), px(s.x2 + col.offsetX), pty(s.y2));
+        }
+      }
+
+      doc.setDrawColor(17, 24, 39);
+      doc.setLineWidth(0.5);
+      doc.setLineDashPattern([], 0);
+      for (const s of col.hlr.front.segments) {
+        if (!s.hidden) doc.line(px(s.x1 + col.offsetX), pfy(s.y1), px(s.x2 + col.offsetX), pfy(s.y2));
+      }
+      for (const s of col.hlr.top.segments) {
+        if (!s.hidden) doc.line(px(s.x1 + col.offsetX), pty(s.y1), px(s.x2 + col.offsetX), pty(s.y2));
+      }
+
+      if (drafting.showLabels) {
+        const sub = col.stageIndex === 0 ? '' : `${col.stageIndex}`;
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(7);
+        doc.setTextColor(15, 23, 42);
+        for (const v of col.vertices) {
+          doc.text(`${v.label}${sub}'`, px(v.x) + 1.1, pfy(v.yFront) - 1.1);
+          doc.text(`${v.label}${sub}`, px(v.x) + 1.1, pty(v.yTop) + 2.8);
+        }
+      }
+    }
+
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.4);
+    doc.rect(margin, pageH - margin - 16, pageW - margin * 2, 16);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text('ORTHOSIGHT 3D — MULTI-STAGE PROJECTION SHEET (A4 LANDSCAPE)', margin + 4, pageH - margin - 9.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.text(
+      `Stages: ${layout.columns.length}  |  Method: First-Angle Projection  |  Scale: ${scale.toFixed(2)}:1  |  Units: mm`,
+      margin + 4,
+      pageH - margin - 4
+    );
+
+    doc.save('orthosight-multi-stage-projection.pdf');
+    return;
+  }
+
   const hlr = computeExactDualHLR(solids, sectionPlane);
   const { frontLabels, topLabels, projectors } = collectProjectedLabels(solids);
 

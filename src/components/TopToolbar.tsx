@@ -11,17 +11,20 @@ import {
   Sparkles,
   Tag,
   Undo2,
+  UnfoldHorizontal,
   Upload,
 } from 'lucide-react';
 import { downloadDraftingPDF, downloadDraftingSVG } from '../projection/exportDrafting';
 import { PRESET_TEMPLATES } from '../store/presets';
 import { useSceneStore } from '../store/useSceneStore';
+import { DevelopmentModal } from './DevelopmentModal';
 
 export function TopToolbar() {
   const solids = useSceneStore((s) => s.solids);
   const sectionPlane = useSceneStore((s) => s.sectionPlane);
   const drafting = useSceneStore((s) => s.drafting);
   const isometric = useSceneStore((s) => s.isometric);
+  const stepper = useSceneStore((s) => s.stepper);
   const activePresetId = useSceneStore((s) => s.activePresetId);
 
   const updateDrafting = useSceneStore((s) => s.updateDrafting);
@@ -31,6 +34,7 @@ export function TopToolbar() {
   const exportSceneJSON = useSceneStore((s) => s.exportSceneJSON);
 
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [devModalOpen, setDevModalOpen] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -280,12 +284,21 @@ export function TopToolbar() {
         />
       </div>
 
-      {/* Right: Vector Exports */}
+      {/* Right: Develop & Vector Exports */}
       <div className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
+          onClick={() => setDevModalOpen(true)}
+          title="Open 2D Surface Development (Unfolding)"
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-semibold text-indigo-800 shadow-2xs transition-colors whitespace-nowrap"
+        >
+          <UnfoldHorizontal className="w-3.5 h-3.5 text-indigo-600" />
+          <span>Develop</span>
+        </button>
+        <button
+          type="button"
           onClick={() => {
-            downloadDraftingSVG(solids, sectionPlane, drafting);
+            downloadDraftingSVG(solids, sectionPlane, drafting, stepper);
             flashMsg('Exported SVG');
           }}
           className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 shadow-2xs transition-colors whitespace-nowrap"
@@ -296,8 +309,12 @@ export function TopToolbar() {
         <button
           type="button"
           onClick={() => {
-            downloadDraftingPDF(solids, sectionPlane, drafting);
-            flashMsg('Exported A4 PDF');
+            downloadDraftingPDF(solids, sectionPlane, drafting, stepper);
+            flashMsg(
+              stepper.enabled && stepper.showAllStagesIn2D && stepper.stages.length > 0
+                ? 'Exported Multi-Stage A4 Landscape PDF'
+                : 'Exported A4 PDF'
+            );
           }}
           className="flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-[11px] font-medium text-white shadow-xs transition-colors whitespace-nowrap"
         >
@@ -311,6 +328,11 @@ export function TopToolbar() {
           {statusMsg}
         </div>
       )}
+
+      <DevelopmentModal
+        isOpen={devModalOpen}
+        onClose={() => setDevModalOpen(false)}
+      />
     </header>
   );
 }

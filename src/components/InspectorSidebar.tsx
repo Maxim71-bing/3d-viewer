@@ -4,6 +4,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Layers,
   Plus,
   Scissors,
   Sliders,
@@ -12,7 +13,7 @@ import {
 import { useSceneStore } from '../store/useSceneStore';
 import type { PivotMode, SolidKind, SolidParams } from '../types/scene';
 
-type InspectorTab = 'solids' | 'viewer' | 'section';
+type InspectorTab = 'solids' | 'viewer' | 'section' | 'stages';
 
 const SOLID_LIBRARY: Array<{
   id: string;
@@ -55,6 +56,7 @@ export function InspectorSidebar() {
   const viewer = useSceneStore((s) => s.viewer);
   const sectionPlane = useSceneStore((s) => s.sectionPlane);
   const drafting = useSceneStore((s) => s.drafting);
+  const stepper = useSceneStore((s) => s.stepper);
   const transformTarget = useSceneStore((s) => s.transformTarget);
   const gizmoMode = useSceneStore((s) => s.gizmoMode);
 
@@ -71,13 +73,22 @@ export function InspectorSidebar() {
   const updateDrafting = useSceneStore((s) => s.updateDrafting);
   const setTransformTarget = useSceneStore((s) => s.setTransformTarget);
   const setGizmoMode = useSceneStore((s) => s.setGizmoMode);
+  const setStepperEnabled = useSceneStore((s) => s.setStepperEnabled);
+  const setActiveStageIndex = useSceneStore((s) => s.setActiveStageIndex);
+  const addProjectionStage = useSceneStore((s) => s.addProjectionStage);
+  const removeProjectionStage = useSceneStore((s) => s.removeProjectionStage);
+  const toggleShowAllStagesIn2D = useSceneStore((s) => s.toggleShowAllStagesIn2D);
+  const toggleAnimateTransition = useSceneStore((s) => s.toggleAnimateTransition);
+  const buildDefault3StageForSelected = useSceneStore(
+    (s) => s.buildDefault3StageForSelected
+  );
 
   const selectedSolid = solids.find((s) => s.id === selectedSolidId) ?? null;
 
   return (
     <aside className="w-[312px] shrink-0 h-full bg-white border-r border-slate-200 flex flex-col z-30">
       {/* Inspector Tab Switcher */}
-      <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50/70 p-1 gap-1">
+      <div className="grid grid-cols-4 border-b border-slate-200 bg-slate-50/70 p-1 gap-1">
         <TabButton
           active={tab === 'solids'}
           onClick={() => setTab('solids')}
@@ -88,13 +99,19 @@ export function InspectorSidebar() {
           active={tab === 'viewer'}
           onClick={() => setTab('viewer')}
           icon={<Eye className="w-3.5 h-3.5" />}
-          label="Viewer SP"
+          label="Viewer"
         />
         <TabButton
           active={tab === 'section'}
           onClick={() => setTab('section')}
           icon={<Scissors className="w-3.5 h-3.5" />}
           label="Section"
+        />
+        <TabButton
+          active={tab === 'stages'}
+          onClick={() => setTab('stages')}
+          icon={<Layers className="w-3.5 h-3.5" />}
+          label="Stages"
         />
       </div>
 
@@ -844,6 +861,134 @@ export function InspectorSidebar() {
                   }
                 />
               </label>
+            </div>
+          </div>
+        )}
+
+        {/* =============================================================== */}
+        {/* TAB 4: MULTI-STAGE PROJECTION STEPPER                           */}
+        {/* =============================================================== */}
+        {tab === 'stages' && (
+          <div className="space-y-4">
+            <label className="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
+              <div>
+                <div className="text-[12px] font-semibold text-slate-800">
+                  Enable Multi-Stage Stepper
+                </div>
+                <div className="text-[10.5px] text-slate-500">
+                  Step through 3-stage inclination problems
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={stepper.enabled}
+                onChange={(e) => setStepperEnabled(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+              />
+            </label>
+
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={buildDefault3StageForSelected}
+                className="w-full py-2 px-3 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[11.5px] font-semibold shadow-xs transition-colors"
+              >
+                Auto-Build 3-Stage Problem (Selected Solid)
+              </button>
+              <button
+                type="button"
+                onClick={() => addProjectionStage()}
+                className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[11.5px] font-medium transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Capture Current Pose as Stage
+              </button>
+            </div>
+
+            <div className="space-y-1.5 border-t border-slate-200 pt-3">
+              <label className="flex items-center justify-between py-1 cursor-pointer text-[12px] text-slate-700">
+                <span>Side-by-Side 2D Sheet (All Stages)</span>
+                <input
+                  type="checkbox"
+                  checked={stepper.showAllStagesIn2D}
+                  onChange={toggleShowAllStagesIn2D}
+                  className="rounded border-slate-300 text-indigo-600"
+                />
+              </label>
+              <label className="flex items-center justify-between py-1 cursor-pointer text-[12px] text-slate-700">
+                <span>Animate 3D Stage Transitions</span>
+                <input
+                  type="checkbox"
+                  checked={stepper.animateTransition}
+                  onChange={toggleAnimateTransition}
+                  className="rounded border-slate-300 text-indigo-600"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-2 border-t border-slate-200 pt-3">
+              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                Projection Stages ({stepper.stages.length})
+              </div>
+              {stepper.stages.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-300 p-3 text-[11px] text-slate-500 text-center">
+                  No stages yet. Click &ldquo;Auto-Build 3-Stage Problem&rdquo; or capture poses manually.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {stepper.stages.map((st, idx) => {
+                    const isActive = idx === stepper.activeStageIndex;
+                    return (
+                      <div
+                        key={st.id}
+                        className={`flex items-start justify-between gap-2 rounded-lg border p-2 transition-colors ${
+                          isActive
+                            ? 'border-indigo-400 bg-indigo-50/70'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!stepper.enabled) setStepperEnabled(true);
+                            setActiveStageIndex(idx);
+                          }}
+                          className="flex-1 text-left"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center justify-center h-4 w-4 rounded-full text-[10px] font-bold ${
+                                isActive
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {idx + 1}
+                            </span>
+                            <span className="text-[11.5px] font-semibold text-slate-900 truncate">
+                              {st.title}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-slate-500 mt-0.5 pl-5.5">
+                            {st.caption}
+                          </div>
+                          <div className="font-mono-num text-[9.5px] text-slate-400 mt-0.5 pl-5.5">
+                            Rot: [{st.transform.rotationDeg.join('°, ')}°] • {st.transform.pivotMode}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeProjectionStage(st.id)}
+                          title="Remove stage"
+                          className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}

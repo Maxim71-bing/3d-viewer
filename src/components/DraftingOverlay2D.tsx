@@ -2,7 +2,13 @@ import { useMemo } from 'react';
 import * as THREE from 'three';
 import { buildSolidAsset, disposeSolidAsset } from '../geometry/parametricSolids';
 import { buildSolidWorldMatrix, type DualHLRResult } from '../projection/hlrProjection';
-import type { DraftingSettings, SolidEntity } from '../types/scene';
+import { computeMultiStageLayout } from '../projection/multiStageLayout';
+import type {
+  DraftingSettings,
+  SectionPlaneState,
+  SolidEntity,
+  StepperState,
+} from '../types/scene';
 
 export const ORTHO_BASE_HALF_HEIGHT = 82; // mm half-height at zoom = 1.0
 
@@ -16,6 +22,8 @@ export interface SheetGeometryMetrics {
 
 interface DraftingOverlay2DProps {
   solids: SolidEntity[];
+  sectionPlane?: SectionPlaneState;
+  stepper?: StepperState;
   drafting: DraftingSettings;
   orthoZoom: number;
   orthoPanX: number;
@@ -27,6 +35,8 @@ interface DraftingOverlay2DProps {
 
 export function DraftingOverlay2D({
   solids,
+  sectionPlane,
+  stepper,
   drafting,
   orthoZoom,
   orthoPanX,
@@ -35,6 +45,15 @@ export function DraftingOverlay2D({
   metrics,
   hlrResult,
 }: DraftingOverlay2DProps) {
+  const isMultiStage2D = Boolean(
+    stepper?.enabled && stepper?.showAllStagesIn2D && stepper.stages.length > 0 && sectionPlane
+  );
+
+  const multiStageLayout = useMemo(() => {
+    if (!isMultiStage2D || !stepper || !sectionPlane) return null;
+    return computeMultiStageLayout(solids, sectionPlane, stepper);
+  }, [isMultiStage2D, solids, sectionPlane, stepper]);
+
   const projectedData = useMemo(() => {
     if (!metrics || metrics.frontRect.width < 10 || metrics.topRect.width < 10) {
       return null;
@@ -139,6 +158,242 @@ export function DraftingOverlay2D({
   }, [solids, orthoZoom, orthoPanX, orthoPanYFront, orthoPanYTop, metrics]);
 
   if (!metrics || !projectedData) return null;
+
+  if (isMultiStage2D && multiStageLayout) {
+    const padX = 28;
+    const padY = 24;
+    const spanX = Math.max(60, multiStageLayout.totalMaxX - multiStageLayout.totalMinX);
+    const midX = (multiStageLayout.totalMinX + multiStageLayout.totalMaxX) * 0.5;
+    const halfH = Math.max(multiStageLayout.maxFrontY, multiStageLayout.maxTopZ, 50) + padY;
+    const scaleX = (metrics.sheetWidth - padX * 2) / spanX;
+    const scaleY = (Math.min(metrics.frontRect.height, metrics.topRect.height) - 18) / halfH;
+    const scale = Math.min(scaleX, scaleY, 3.2) * Math.max(0.5, orthoZoom);
+    const cx = metrics.sheetWidth * 0.5;
+    const xyY = metrics.xyLineY;
+
+    const mx = (wx: number) => cx + (wx - midX) * scale;
+    const mfy = (wy: number) => xyY - wy * scale;
+    const mty = (wz: number) => xyY + wz * scale;
+
+    return (
+      <svg
+        className="pointer-events-none absolute inset-0 w-full h-full z-30"
+        width={metrics.sheetWidth}
+        height={metrics.sheetHeight}
+        viewBox={`0 0 ${metrics.sheetWidth} ${metrics.sheetHeight}`}
+      >
+        {/* Opaque drafting paper background for multi-stage sheet */}
+        <rect x={0} y={0} width={metrics.sheetWidth} height={metrics.sheetHeight} fill="#fafbfd" />
+
+        {/* Shared XY Reference Line */}
+        <line
+          x1={14}
+          y1={xyY}
+          x2={metrics.sheetWidth - 14}
+          y2={xyY}
+          stroke="#0f172a"
+          strokeWidth={1.6}
+        />
+        <text x={14} y={xyY - 5} fontSize={10} fontWeight={700} fill="#0f172a">
+          X
+        </text>
+        <text
+          x={metrics.sheetWidth - 14}
+          y={xyY - 5}
+          textAnchor="end"
+          fontSize={10}
+          fontWeight={700}
+          fill="#0f172a"
+        >
+          Y
+        </text>
+
+        {/* Horizontal Locus Projectors connecting matching vertices across stages */}
+        {drafting.showProjectors && (
+          <g opacity={0.45}>
+            {multiStageLayout.locusLinesFront.map((l, idx) => (
+              <line
+                key={`lf-${idx}`}
+                x1={mx(l.x1)}
+                y1={mfy(l.y1)}
+                x2={mx(l.x2)}
+                y2={mfy(l.y2)}
+                stroke="#6366f1"
+                strokeWidth={0.75}
+                strokeDasharray="4 3"
+              />
+            ))}
+            {multiStageLayout.locusLinesTop.map((l, idx) => (
+              <line
+                key={`lt-${idx}`}
+                x1={mx(l.x1)}
+                y1={mty(l.y1)}
+                x2={mx(l.x2)}
+                y2={mty(l.y2)}
+                stroke="#6366f1"
+                strokeWidth={0.75}
+                strokeDasharray="4 3"
+              />
+            ))}
+          </g>
+        )}
+
+        {/* Render each stage column */}
+        {multiStageLayout.columns.map((col) => {
+          const isCurrent = col.stageIndex === stepper?.activeStageIndex;
+          const colCenterX = mx((col.minX + col.maxX) * 0.5);
+          return (
+            <g key={`stage-col-${col.stageIndex}`}>
+              <text
+                x={colCenterX}
+                y={18}
+                textAnchor="middle"
+                fontSize={10}
+                fontWeight={700}
+                fill={isCurrent ? '#4f46e5' : '#475569'}
+              >
+                {col.title}
+              </text>
+
+              {/* Vertical projectors within stage */}
+              {drafting.showProjectors &&
+                col.vertices.map((v, idx) => (
+                  <line
+                    key={`vp-${col.stageIndex}-${idx}`}
+                    x1={mx(v.x)}
+                    y1={mfy(v.yFront)}
+                    x2={mx(v.x)}
+                    y2={mty(v.yTop)}
+                    stroke="#94a3b8"
+                    strokeWidth={0.65}
+                    strokeDasharray="2.5 2.5"
+                    opacity={0.6}
+                  />
+                ))}
+
+              {/* Front View segments & hatch */}
+              {col.hlr.front.hatchSegments.map((h, idx) => (
+                <line
+                  key={`mfh-${col.stageIndex}-${idx}`}
+                  x1={mx(h.x1 + col.offsetX)}
+                  y1={mfy(h.y1)}
+                  x2={mx(h.x2 + col.offsetX)}
+                  y2={mfy(h.y2)}
+                  stroke="#dc2626"
+                  strokeWidth={0.85}
+                />
+              ))}
+              {drafting.showHiddenEdges &&
+                col.hlr.front.segments
+                  .filter((s) => s.hidden)
+                  .map((s, idx) => (
+                    <line
+                      key={`mfhs-${col.stageIndex}-${idx}`}
+                      x1={mx(s.x1 + col.offsetX)}
+                      y1={mfy(s.y1)}
+                      x2={mx(s.x2 + col.offsetX)}
+                      y2={mfy(s.y2)}
+                      stroke="#475569"
+                      strokeWidth={1.15}
+                      strokeDasharray="4.5 3"
+                    />
+                  ))}
+              {col.hlr.front.segments
+                .filter((s) => !s.hidden)
+                .map((s, idx) => (
+                  <line
+                    key={`mfvs-${col.stageIndex}-${idx}`}
+                    x1={mx(s.x1 + col.offsetX)}
+                    y1={mfy(s.y1)}
+                    x2={mx(s.x2 + col.offsetX)}
+                    y2={mfy(s.y2)}
+                    stroke={isCurrent ? '#0f172a' : '#1e293b'}
+                    strokeWidth={isCurrent ? 1.85 : 1.55}
+                    strokeLinecap="round"
+                  />
+                ))}
+
+              {/* Top View segments & hatch */}
+              {col.hlr.top.hatchSegments.map((h, idx) => (
+                <line
+                  key={`mth-${col.stageIndex}-${idx}`}
+                  x1={mx(h.x1 + col.offsetX)}
+                  y1={mty(h.y1)}
+                  x2={mx(h.x2 + col.offsetX)}
+                  y2={mty(h.y2)}
+                  stroke="#dc2626"
+                  strokeWidth={0.85}
+                />
+              ))}
+              {drafting.showHiddenEdges &&
+                col.hlr.top.segments
+                  .filter((s) => s.hidden)
+                  .map((s, idx) => (
+                    <line
+                      key={`mths-${col.stageIndex}-${idx}`}
+                      x1={mx(s.x1 + col.offsetX)}
+                      y1={mty(s.y1)}
+                      x2={mx(s.x2 + col.offsetX)}
+                      y2={mty(s.y2)}
+                      stroke="#475569"
+                      strokeWidth={1.15}
+                      strokeDasharray="4.5 3"
+                    />
+                  ))}
+              {col.hlr.top.segments
+                .filter((s) => !s.hidden)
+                .map((s, idx) => (
+                  <line
+                    key={`mtvs-${col.stageIndex}-${idx}`}
+                    x1={mx(s.x1 + col.offsetX)}
+                    y1={mty(s.y1)}
+                    x2={mx(s.x2 + col.offsetX)}
+                    y2={mty(s.y2)}
+                    stroke={isCurrent ? '#0f172a' : '#1e293b'}
+                    strokeWidth={isCurrent ? 1.85 : 1.55}
+                    strokeLinecap="round"
+                  />
+                ))}
+
+              {/* Vertex Labels */}
+              {drafting.showLabels &&
+                col.vertices.map((v, idx) => {
+                  const sub = col.stageIndex === 0 ? '' : `${col.stageIndex}`;
+                  return (
+                    <g key={`mvl-${col.stageIndex}-${idx}`}>
+                      <text
+                        x={mx(v.x) + 3.5}
+                        y={mfy(v.yFront) - 3.5}
+                        fontSize={9}
+                        fontWeight={600}
+                        fill="#0f172a"
+                        stroke="#ffffff"
+                        strokeWidth={2.5}
+                        paintOrder="stroke"
+                      >
+                        {`${v.label}${sub}'`}
+                      </text>
+                      <text
+                        x={mx(v.x) + 3.5}
+                        y={mty(v.yTop) + 9}
+                        fontSize={9}
+                        fontWeight={600}
+                        fill="#0f172a"
+                        stroke="#ffffff"
+                        strokeWidth={2.5}
+                        paintOrder="stroke"
+                      >
+                        {`${v.label}${sub}`}
+                      </text>
+                    </g>
+                  );
+                })}
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }
 
   const {
     mapFrontX,

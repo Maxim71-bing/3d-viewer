@@ -39,32 +39,83 @@ export function resolveSectionPlane(state: SectionPlaneState): SectionPlaneInfo 
   return { enabled: true, origin, normal };
 }
 
+export interface SectionPlaneBasis {
+  u: THREE.Vector3;
+  v: THREE.Vector3;
+  n: THREE.Vector3;
+}
+
+/**
+ * Builds an engineering-aligned orthonormal basis (u, v, n) on the cutting plane.
+ * For planes perpendicular to VP (horizontal or inclined around Z), u follows the
+ * inclined trace in XY and v aligns with +Z so True Shape width/depth matches Top View 1:1.
+ */
+export function getSectionPlaneBasis(planeNormal: THREE.Vector3): SectionPlaneBasis {
+  const n = planeNormal.clone().normalize();
+  if (Math.abs(n.z) < 0.05) {
+    // Cutting plane is perpendicular to VP -> v = (0, 0, 1), u = v x n
+    const v = new THREE.Vector3(0, 0, 1);
+    const u = new THREE.Vector3().crossVectors(v, n).normalize();
+    return { u, v, n };
+  }
+  const ref = Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+  const u = new THREE.Vector3().crossVectors(ref, n).normalize();
+  const v = new THREE.Vector3().crossVectors(n, u).normalize();
+  return { u, v, n };
+}
+
+export interface TrueShape2DResult {
+  loops: Array<Array<[number, number]>>; // Closed cut polygons in mm
+  hatchSegments: Array<{ x1: number; y1: number; x2: number; y2: number }>;
+  cutVertices: Array<{ id: string; label: string; x: number; y: number }>;
+  bounds: { minX: number; maxX: number; minY: number; maxY: number };
+  areaMm2: number;
+  planeAngleDeg: number;
+}
+
 export interface SectionSliceResult {
   boundaryLinesGeometry: THREE.BufferGeometry;
   hatchLinesGeometry: THREE.BufferGeometry;
   capMeshGeometry: THREE.BufferGeometry;
+  trueShape2D: TrueShape2DResult;
+}
+
+function signedPolygonArea(poly: Array<[number, number]>): number {
+  let area = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i];
+    const [x2, y2] = poly[(i + 1) % poly.length];
+    area += x1 * y2 - x2 * y1;
+  }
+  return area * 0.5;
 }
 
 /**
  * Slices a list of world-transformed geometries against a cutting plane,
  * producing exact cut-boundary segments, 45-degree engineering hatch lines,
- * and a semi-transparent section cap mesh.
+ * a semi-transparent section cap mesh, and the 2D True Shape payload.
  */
 export function computeSectionSlice(
   worldGeometries: THREE.BufferGeometry[],
   planeOrigin: THREE.Vector3,
   planeNormal: THREE.Vector3
 ): SectionSliceResult {
-  const n = planeNormal.clone().normalize();
-  // Build orthonormal basis (u, v) on the cutting plane
-  const ref = Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
-  const u = new THREE.Vector3().crossVectors(ref, n).normalize();
-  const v = new THREE.Vector3().crossVectors(n, u).normalize();
+  const { u, v, n } = getSectionPlaneBasis(planeNormal);
 
   const boundaryPts: number[] = [];
   const hatchPts: number[] = [];
   const capPositions: number[] = [];
   const capNormals: number[] = [];
+
+  const loops: Array<Array<[number, number]>> = [];
+  const hatchSegments2D: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  const cutVertices: Array<{ id: string; label: string; x: number; y: number }> = [];
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let totalArea = 0;
 
   const to2D = (p: THREE.Vector3): [number, number] => {
     const d = p.clone().sub(planeOrigin);
@@ -130,8 +181,7 @@ export function computeSectionSlice(
 
     if (segments2D.length < 3) continue;
 
-    // Order segments into closed loops for cap triangulation and clean hatch scanlines
-    // Compute 2D bounding box and scanline 45-degree hatch lines using odd-even rule!
+    // Scanline 45-degree hatch lines using odd-even rule
     let minS = Infinity;
     let maxS = -Infinity;
     const cos45 = Math.SQRT1_2;
@@ -171,14 +221,14 @@ export function computeSectionSlice(
         const v0 = x0 * sin45 + y * cos45;
         const u1 = x1 * cos45 - y * sin45;
         const v1 = x1 * sin45 + y * cos45;
+        hatchSegments2D.push({ x1: u0, y1: v0, x2: u1, y2: v1 });
         const p0 = to3D(u0, v0);
         const p1 = to3D(u1, v1);
         hatchPts.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
       }
     }
 
-    // Build cap fill via scanline quads or centroid fan per connected loop
-    // Stitch loops greedily by endpoint proximity for accurate concave/convex cap fill
+    // Stitch loops greedily by endpoint proximity for cap triangulation & True Shape 2D
     const used = new Array<boolean>(segments2D.length).fill(false);
     const epsSq = 0.08 * 0.08;
     const distSq2 = (a: [number, number], b: [number, number]) =>
@@ -223,13 +273,53 @@ export function computeSectionSlice(
       }
 
       if (poly.length >= 3) {
-        // Use THREE.ShapeUtils.triangulateShape for exact concave/convex 2D polygon triangulation
-        const contour = poly.map((p) => new THREE.Vector2(p[0], p[1]));
+        // Remove duplicate closing point if present
+        if (
+          poly.length > 3 &&
+          distSq2(poly[0], poly[poly.length - 1]) < epsSq
+        ) {
+          poly.pop();
+        }
+        // Ensure CCW order for consistent 1, 2, 3... labeling
+        const signedArea = signedPolygonArea(poly);
+        const ccwPoly = signedArea < 0 ? [...poly].reverse() : poly;
+        totalArea += Math.abs(signedArea);
+        loops.push(ccwPoly);
+
+        for (const [px, py] of ccwPoly) {
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+        }
+
+        // Only label sharp corner vertices (skip dense curved cone/sphere rings > 14 pts)
+        if (ccwPoly.length <= 14) {
+          for (let k = 0; k < ccwPoly.length; k++) {
+            const [vx, vy] = ccwPoly[k];
+            // Deduplicate very close vertices
+            if (
+              k > 0 &&
+              Math.hypot(vx - ccwPoly[k - 1][0], vy - ccwPoly[k - 1][1]) < 0.3
+            ) {
+              continue;
+            }
+            cutVertices.push({
+              id: `ts-${loops.length}-${k}`,
+              label: `${cutVertices.length + 1}₁`,
+              x: vx,
+              y: vy,
+            });
+          }
+        }
+
+        // Triangulate cap mesh
+        const contour = ccwPoly.map((p) => new THREE.Vector2(p[0], p[1]));
         const tris = THREE.ShapeUtils.triangulateShape(contour, []);
         for (const [i0, i1, i2] of tris) {
-          const v0 = to3D(poly[i0][0], poly[i0][1]);
-          const v1 = to3D(poly[i1][0], poly[i1][1]);
-          const v2 = to3D(poly[i2][0], poly[i2][1]);
+          const v0 = to3D(ccwPoly[i0][0], ccwPoly[i0][1]);
+          const v1 = to3D(ccwPoly[i1][0], ccwPoly[i1][1]);
+          const v2 = to3D(ccwPoly[i2][0], ccwPoly[i2][1]);
           capPositions.push(v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z);
           capNormals.push(n.x, n.y, n.z, n.x, n.y, n.z, n.x, n.y, n.z);
         }
@@ -259,5 +349,28 @@ export function computeSectionSlice(
     new THREE.Float32BufferAttribute(capNormals, 3)
   );
 
-  return { boundaryLinesGeometry, hatchLinesGeometry, capMeshGeometry };
+  if (!Number.isFinite(minX)) {
+    minX = -30;
+    maxX = 30;
+    minY = -30;
+    maxY = 30;
+  }
+
+  const planeAngleDeg =
+    Math.round(THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(Math.abs(n.y), 0, 1))) * 10) /
+    10;
+
+  return {
+    boundaryLinesGeometry,
+    hatchLinesGeometry,
+    capMeshGeometry,
+    trueShape2D: {
+      loops,
+      hatchSegments: hatchSegments2D,
+      cutVertices,
+      bounds: { minX, maxX, minY, maxY },
+      areaMm2: Math.round(totalArea * 10) / 10,
+      planeAngleDeg,
+    },
+  };
 }

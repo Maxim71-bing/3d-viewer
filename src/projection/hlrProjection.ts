@@ -80,7 +80,7 @@ function clipTriangleByPlane(
   return [];
 }
 
-function clipSegmentByPlane(
+export function clipSegmentByPlane(
   a: THREE.Vector3,
   b: THREE.Vector3,
   origin: THREE.Vector3,

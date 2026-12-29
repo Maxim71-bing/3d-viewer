@@ -28,6 +28,7 @@ import {
 } from './DraftingOverlay2D';
 import { PerspOverlay2D } from './PerspOverlay2D';
 import { SolidSceneObject } from './SolidSceneObject';
+import { TrueShapePanel } from './TrueShapePanel';
 
 const ISO_DIR_VECTORS: Record<IsometricDirection, [number, number, number]> = {
   NE: [1, 1, 1],
@@ -44,6 +45,7 @@ interface ViewportRefs {
   pipRef: React.RefObject<HTMLDivElement | null>;
   perspEl: HTMLDivElement | null;
   pip2DMode: boolean;
+  skipIsoRender: boolean;
   isoZoom: number;
   isoPanX: number;
   isoPanY: number;
@@ -62,6 +64,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
   const sectionPlane = useSceneStore((s) => s.sectionPlane);
   const drafting = useSceneStore((s) => s.drafting);
   const isometric = useSceneStore((s) => s.isometric);
+  const stepper = useSceneStore((s) => s.stepper);
   const selectedSolidId = useSceneStore((s) => s.selectedSolidId);
   const transformTarget = useSceneStore((s) => s.transformTarget);
   const gizmoMode = useSceneStore((s) => s.gizmoMode);
@@ -84,6 +87,18 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
   const isGizmoDraggingRef = useRef(false);
 
   const solidGroupsRef = useRef<Map<string, THREE.Group>>(new Map());
+  const lastSolidPoseRef = useRef<
+    Map<string, { pos: THREE.Vector3; quat: THREE.Quaternion }>
+  >(new Map());
+  const stageAnimRef = useRef<{
+    solidId: string;
+    fromPos: THREE.Vector3;
+    toPos: THREE.Vector3;
+    fromQuat: THREE.Quaternion;
+    toQuat: THREE.Quaternion;
+    startSec: number;
+    durationSec: number;
+  } | null>(null);
   const solidMaterialsRef = useRef<Map<string, THREE.ShaderMaterial>>(new Map());
   const silhouetteUpdatersRef = useRef<
     Map<string, (viewDir: THREE.Vector3, camPos?: THREE.Vector3) => void>
@@ -177,6 +192,44 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       setGizmoObj(null);
     }
   }, [transformTarget, selectedSolidId, solids]);
+
+  // Trigger smooth 0.45s 3D interpolation when switching projection stages
+  useEffect(() => {
+    if (!stepper.enabled || !stepper.animateTransition || stepper.stages.length === 0) {
+      stageAnimRef.current = null;
+      return;
+    }
+    const stage = stepper.stages[stepper.activeStageIndex];
+    if (!stage) return;
+    const prevPose = lastSolidPoseRef.current.get(stage.solidId);
+    if (!prevPose) return;
+
+    const toPos = new THREE.Vector3(...stage.transform.position);
+    const toEuler = new THREE.Euler(
+      THREE.MathUtils.degToRad(stage.transform.rotationDeg[0]),
+      THREE.MathUtils.degToRad(stage.transform.rotationDeg[1]),
+      THREE.MathUtils.degToRad(stage.transform.rotationDeg[2]),
+      'YXZ'
+    );
+    const toQuat = new THREE.Quaternion().setFromEuler(toEuler);
+
+    if (
+      prevPose.pos.distanceToSquared(toPos) < 1e-4 &&
+      prevPose.quat.angleTo(toQuat) < 1e-3
+    ) {
+      return;
+    }
+
+    stageAnimRef.current = {
+      solidId: stage.solidId,
+      fromPos: prevPose.pos.clone(),
+      toPos,
+      fromQuat: prevPose.quat.clone(),
+      toQuat,
+      startSec: performance.now() * 0.001,
+      durationSec: 0.45,
+    };
+  }, [stepper.enabled, stepper.animateTransition, stepper.activeStageIndex, stepper.stages]);
 
   // Offscreen render targets & cameras for Pass 1 (Virtual Pseudo-Viewer)
   const pass1 = useMemo(() => {
@@ -322,6 +375,39 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
 
   // Main Two-Pass + Multi-Viewport Scissor Render Loop (priority 1 takes over rendering)
   useFrame(() => {
+    // Smooth 0.45s stage transition interpolation
+    const anim = stageAnimRef.current;
+    if (anim) {
+      const grp = solidGroupsRef.current.get(anim.solidId);
+      if (grp) {
+        const rawT = Math.min(
+          1,
+          Math.max(0, (performance.now() * 0.001 - anim.startSec) / anim.durationSec)
+        );
+        const t = rawT * rawT * (3 - 2 * rawT); // smoothstep
+        grp.position.lerpVectors(anim.fromPos, anim.toPos, t);
+        grp.quaternion.slerpQuaternions(anim.fromQuat, anim.toQuat, t);
+        grp.updateMatrixWorld(true);
+        if (rawT >= 1) {
+          stageAnimRef.current = null;
+        }
+      } else {
+        stageAnimRef.current = null;
+      }
+    }
+    for (const [sid, grp] of solidGroupsRef.current.entries()) {
+      const existing = lastSolidPoseRef.current.get(sid);
+      if (existing) {
+        existing.pos.copy(grp.position);
+        existing.quat.copy(grp.quaternion);
+      } else {
+        lastSolidPoseRef.current.set(sid, {
+          pos: grp.position.clone(),
+          quat: grp.quaternion.clone(),
+        });
+      }
+    }
+
     const canvasRect = gl.domElement.getBoundingClientRect();
     const perspRect = refs.perspRef.current?.getBoundingClientRect();
     const isoRect = refs.isoRef.current?.getBoundingClientRect();
@@ -605,7 +691,13 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     // =========================================================================
     // VIEWPORT 5: Dedicated Hideable Isometric View (Orthographic)
     // =========================================================================
-    if (isometric.visible && isoRect && isoRect.width > 4 && isoRect.height > 4) {
+    if (
+      isometric.visible &&
+      !refs.skipIsoRender &&
+      isoRect &&
+      isoRect.width > 4 &&
+      isoRect.height > 4
+    ) {
       const { center, radius } = computeVisibleBounds();
       const isoAspect = isoRect.width / isoRect.height;
       const isoHalfH = (radius * 1.25) / Math.max(0.25, refs.isoZoom);
@@ -984,6 +1076,7 @@ export function ViewportWorkspace() {
   const sectionPlane = useSceneStore((s) => s.sectionPlane);
   const drafting = useSceneStore((s) => s.drafting);
   const isometric = useSceneStore((s) => s.isometric);
+  const stepper = useSceneStore((s) => s.stepper);
   const transformTarget = useSceneStore((s) => s.transformTarget);
   const gizmoMode = useSceneStore((s) => s.gizmoMode);
   const orthoZoom = useSceneStore((s) => s.orthoZoom);
@@ -996,10 +1089,12 @@ export function ViewportWorkspace() {
   const updateDrafting = useSceneStore((s) => s.updateDrafting);
   const updateIsometric = useSceneStore((s) => s.updateIsometric);
   const updateViewer = useSceneStore((s) => s.updateViewer);
+  const setActiveStageIndex = useSceneStore((s) => s.setActiveStageIndex);
   const setOrthoCameraView = useSceneStore((s) => s.setOrthoCameraView);
   const resetOrthoCameraView = useSceneStore((s) => s.resetOrthoCameraView);
 
   const [pip2DMode, setPip2DMode] = useState(false);
+  const [bottomLeftTab, setBottomLeftTab] = useState<'isometric' | 'true_shape'>('isometric');
   const [isoSettingsOpen, setIsoSettingsOpen] = useState(false);
   const [isoZoom, setIsoZoom] = useState(1.0);
   const [isoPanX, setIsoPanX] = useState(0);
@@ -1438,6 +1533,7 @@ export function ViewportWorkspace() {
       pipRef,
       perspEl,
       pip2DMode,
+      skipIsoRender: bottomLeftTab === 'true_shape',
       isoZoom,
       isoPanX,
       isoPanY,
@@ -1450,6 +1546,7 @@ export function ViewportWorkspace() {
     [
       perspEl,
       pip2DMode,
+      bottomLeftTab,
       isoZoom,
       isoPanX,
       isoPanY,
@@ -1648,6 +1745,48 @@ export function ViewportWorkspace() {
               </div>
             )}
 
+            {/* Floating Multi-Stage Projection Stepper Bar */}
+            {stepper.enabled && stepper.stages.length > 0 && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                onWheel={(e) => e.stopPropagation()}
+                className="pointer-events-auto absolute top-12 left-2.5 flex items-center gap-1 rounded-lg bg-white/95 backdrop-blur px-2 py-1 shadow-md border border-indigo-200 z-25"
+              >
+                <button
+                  type="button"
+                  disabled={stepper.activeStageIndex <= 0}
+                  onClick={() => setActiveStageIndex(stepper.activeStageIndex - 1)}
+                  className="px-1.5 py-0.5 rounded text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                >
+                  ‹ Prev
+                </button>
+                {stepper.stages.map((st, idx) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setActiveStageIndex(idx)}
+                    title={st.title}
+                    className={`px-2 py-0.5 rounded text-[10.5px] font-semibold transition-colors ${
+                      idx === stepper.activeStageIndex
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    Stage {idx + 1}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={stepper.activeStageIndex >= stepper.stages.length - 1}
+                  onClick={() => setActiveStageIndex(stepper.activeStageIndex + 1)}
+                  className="px-1.5 py-0.5 rounded text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                >
+                  Next ›
+                </button>
+              </div>
+            )}
+
             {/* Bottom-Right: Real-Time Visibility Key Legend */}
             {drafting.perspViewMode !== 'drafting_2d' && (
               <div
@@ -1688,102 +1827,157 @@ export function ViewportWorkspace() {
             )}
           </div>
 
-          {/* BOTTOM-LEFT: Dedicated Hideable Isometric Viewport with its Own Settings */}
+          {/* BOTTOM-LEFT: Dedicated Hideable Isometric Viewport & True Shape Tab */}
           {isometric.visible && (
             <div
               ref={isoRef}
-              onWheel={handleIsoWheel}
-              onPointerDown={handleIsoPointerDown}
-              onPointerMove={handleIsoPointerMove}
-              onPointerUp={handleIsoPointerUp}
-              onPointerCancel={handleIsoPointerUp}
-              onDoubleClick={resetIsoView}
-              title="Drag to pan Isometric view • Scroll to zoom • Double-click to Fit"
-              className="relative w-full h-[42%] pointer-events-auto cursor-grab active:cursor-grabbing"
+              onWheel={bottomLeftTab === 'isometric' ? handleIsoWheel : undefined}
+              onPointerDown={bottomLeftTab === 'isometric' ? handleIsoPointerDown : undefined}
+              onPointerMove={bottomLeftTab === 'isometric' ? handleIsoPointerMove : undefined}
+              onPointerUp={bottomLeftTab === 'isometric' ? handleIsoPointerUp : undefined}
+              onPointerCancel={bottomLeftTab === 'isometric' ? handleIsoPointerUp : undefined}
+              onDoubleClick={bottomLeftTab === 'isometric' ? resetIsoView : undefined}
+              title={
+                bottomLeftTab === 'isometric'
+                  ? 'Drag to pan Isometric view • Scroll to zoom • Double-click to Fit'
+                  : undefined
+              }
+              className={`relative w-full h-[42%] pointer-events-auto ${
+                bottomLeftTab === 'isometric' ? 'cursor-grab active:cursor-grabbing' : 'bg-white'
+              }`}
             >
-              {/* SVG Overlay for Isometric BVH HLR & Labels */}
-              <PerspOverlay2D
-                width={isoSize.width}
-                height={isoSize.height}
-                drafting={drafting}
-                hlrResult={isoHlrResult}
-                showVectorsOverride={isometric.useExactVectorHLR}
-                showLabelsOverride={isometric.showLabels}
-                showHiddenOverride={
-                  isometric.showHiddenEdges &&
-                  (isometric.viewMode === 'shaded_hidden' ||
-                    isometric.viewMode === 'drafting_2d')
-                }
-              />
+              {/* True Shape / Auxiliary View Tab */}
+              {bottomLeftTab === 'true_shape' && (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
+                  onWheel={(e) => e.stopPropagation()}
+                  className="absolute inset-0 z-30 pt-9 bg-white"
+                >
+                  <TrueShapePanel />
+                </div>
+              )}
 
-              {/* Isometric Header & Independent Settings Controls */}
+              {/* SVG Overlay for Isometric BVH HLR & Labels */}
+              {bottomLeftTab === 'isometric' && (
+                <PerspOverlay2D
+                  width={isoSize.width}
+                  height={isoSize.height}
+                  drafting={drafting}
+                  hlrResult={isoHlrResult}
+                  showVectorsOverride={isometric.useExactVectorHLR}
+                  showLabelsOverride={isometric.showLabels}
+                  showHiddenOverride={
+                    isometric.showHiddenEdges &&
+                    (isometric.viewMode === 'shaded_hidden' ||
+                      isometric.viewMode === 'drafting_2d')
+                  }
+                />
+              )}
+
+              {/* Bottom-Left Header & Independent Settings Controls */}
               <div
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
                 onWheel={(e) => e.stopPropagation()}
-                className="pointer-events-auto absolute top-2 left-2.5 right-2.5 flex items-center justify-between gap-1.5 z-20"
+                className="pointer-events-auto absolute top-2 left-2.5 right-2.5 flex items-center justify-between gap-1.5 z-40"
               >
                 <div className="flex items-center gap-1.5">
-                  <div className="flex items-center gap-1.5 rounded-md bg-white/92 backdrop-blur px-2 py-1 shadow-sm border border-slate-200/90">
-                    <span className="h-2 w-2 rounded-full bg-emerald-600" />
-                    <span className="text-[10.5px] font-semibold tracking-wider uppercase text-slate-800">
-                      Isometric View
-                    </span>
-                    <span className="font-mono-num text-[9.5px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 rounded">
-                      {isometric.direction}
-                    </span>
-                    <span className="font-mono-num text-[9.5px] text-slate-500">
-                      {(isoZoom * 100).toFixed(0)}%
-                    </span>
-                    {isoHlrResult && isometric.useExactVectorHLR && (
-                      <span className="font-mono-num text-[9.5px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 rounded">
-                        BVH {isoHlrResult.computeMs}ms
-                      </span>
-                    )}
+                  <div className="flex items-center rounded-md bg-white/95 backdrop-blur p-0.5 shadow-sm border border-slate-200/90 text-[10.5px]">
+                    <button
+                      type="button"
+                      onClick={() => setBottomLeftTab('isometric')}
+                      className={`flex items-center gap-1 px-2 py-0.5 rounded font-semibold uppercase tracking-wider transition-colors ${
+                        bottomLeftTab === 'isometric'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Isometric
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsoSettingsOpen(false);
+                        setBottomLeftTab('true_shape');
+                      }}
+                      className={`flex items-center gap-1 px-2 py-0.5 rounded font-semibold uppercase tracking-wider transition-colors ${
+                        bottomLeftTab === 'true_shape'
+                          ? 'bg-rose-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      True Shape
+                      {sectionPlane.enabled && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-300" />
+                      )}
+                    </button>
                   </div>
 
-                  {/* Isometric Quick View Style */}
-                  <div className="flex items-center rounded-md bg-white/92 backdrop-blur p-0.5 shadow-sm border border-slate-200/90 text-[10.5px]">
-                    {isoModeOptions.map((opt) => (
-                      <button
-                        key={opt.mode}
-                        type="button"
-                        onClick={() => updateIsometric({ viewMode: opt.mode })}
-                        className={`px-1.5 py-0.5 rounded font-medium transition-colors ${
-                          isometric.viewMode === opt.mode
-                            ? 'bg-emerald-600 text-white'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
+                  {bottomLeftTab === 'isometric' && (
+                    <>
+                      <div className="flex items-center gap-1.5 rounded-md bg-white/92 backdrop-blur px-2 py-1 shadow-sm border border-slate-200/90">
+                        <span className="font-mono-num text-[9.5px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 rounded">
+                          {isometric.direction}
+                        </span>
+                        <span className="font-mono-num text-[9.5px] text-slate-500">
+                          {(isoZoom * 100).toFixed(0)}%
+                        </span>
+                        {isoHlrResult && isometric.useExactVectorHLR && (
+                          <span className="font-mono-num text-[9.5px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 rounded">
+                            BVH {isoHlrResult.computeMs}ms
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Isometric Quick View Style */}
+                      <div className="flex items-center rounded-md bg-white/92 backdrop-blur p-0.5 shadow-sm border border-slate-200/90 text-[10.5px]">
+                        {isoModeOptions.map((opt) => (
+                          <button
+                            key={opt.mode}
+                            type="button"
+                            onClick={() => updateIsometric({ viewMode: opt.mode })}
+                            className={`px-1.5 py-0.5 rounded font-medium transition-colors ${
+                              isometric.viewMode === opt.mode
+                                ? 'bg-emerald-600 text-white'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {/* Right Controls: Fit, Settings Popover, Hide */}
                 <div className="relative flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={resetIsoView}
-                    title="Reset isometric zoom & pan"
-                    className="rounded-md bg-white/92 hover:bg-white border border-slate-200/90 px-2 py-1 text-[10.5px] font-medium text-slate-700 shadow-sm transition-colors"
-                  >
-                    Fit Iso
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsoSettingsOpen((v) => !v)}
-                    title="Isometric Viewport Settings"
-                    className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium shadow-sm transition-colors ${
-                      isoSettingsOpen
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white/92 hover:bg-white text-slate-700 border-slate-200/90'
-                    }`}
-                  >
-                    <Settings2 className="w-3 h-3" />
-                    <span>Settings</span>
-                  </button>
+                  {bottomLeftTab === 'isometric' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={resetIsoView}
+                        title="Reset isometric zoom & pan"
+                        className="rounded-md bg-white/92 hover:bg-white border border-slate-200/90 px-2 py-1 text-[10.5px] font-medium text-slate-700 shadow-sm transition-colors"
+                      >
+                        Fit Iso
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsoSettingsOpen((v) => !v)}
+                        title="Isometric Viewport Settings"
+                        className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium shadow-sm transition-colors ${
+                          isoSettingsOpen
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white/92 hover:bg-white text-slate-700 border-slate-200/90'
+                        }`}
+                      >
+                        <Settings2 className="w-3 h-3" />
+                        <span>Settings</span>
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1961,6 +2155,8 @@ export function ViewportWorkspace() {
           {/* Synchronized SVG Overlay: Projectors, Labels & Exact BVH Vector HLR */}
           <DraftingOverlay2D
             solids={solids}
+            sectionPlane={sectionPlane}
+            stepper={stepper}
             drafting={drafting}
             orthoZoom={orthoZoom}
             orthoPanX={orthoPanX}

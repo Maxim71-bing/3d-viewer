@@ -79,12 +79,31 @@ export interface DraftingSettings {
 export type TransformTarget = 'solid' | 'viewer' | 'none';
 export type GizmoMode = 'translate' | 'rotate';
 
+export interface ProjectionStage {
+  id: string;
+  index: number;
+  title: string;
+  caption: string;
+  solidId: string;
+  transform: SolidEntity['transform'];
+  sectionPlane?: SectionPlaneState;
+}
+
+export interface StepperState {
+  enabled: boolean;
+  stages: ProjectionStage[];
+  activeStageIndex: number;
+  showAllStagesIn2D: boolean;
+  animateTransition: boolean;
+}
+
 export interface SceneSnapshot {
   solids: SolidEntity[];
   viewer: PseudoViewerState;
   sectionPlane: SectionPlaneState;
   drafting: DraftingSettings;
   isometric?: IsometricViewSettings;
+  stepper?: StepperState;
 }
 
 export interface PresetTemplate {
