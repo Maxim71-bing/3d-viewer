@@ -4,6 +4,7 @@ import type {
   DraftingSettings,
   GizmoMode,
   IsometricViewSettings,
+  PerspectiveRigState,
   ProjectionStage,
   PseudoViewerState,
   SceneSnapshot,
@@ -35,6 +36,14 @@ export const DEFAULT_STEPPER_STATE: StepperState = {
   activeStageIndex: 0,
   showAllStagesIn2D: false,
   animateTransition: true,
+};
+
+export const DEFAULT_PERSPECTIVE_RIG: PerspectiveRigState = {
+  enabled: false,
+  ppOffsetZ: 0,
+  groundY: 0,
+  horizonY: 55,
+  showVisualRays: true,
 };
 
 function cloneSnapshot(snap: SceneSnapshot): SceneSnapshot {
@@ -121,6 +130,51 @@ function defaultSolidForKind(
         visible: true,
       };
       break;
+    case 'cylinder':
+      base = {
+        id,
+        label: `Cylinder ${count}`,
+        kind,
+        params: { baseRadius: 22, height: 65 },
+        transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
+        visible: true,
+      };
+      break;
+    case 'rectangular_prism':
+      base = {
+        id,
+        label: `Rect. Prism ${count}`,
+        kind,
+        params: { baseEdge: 44, baseDepth: 26, height: 62 },
+        transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
+        visible: true,
+      };
+      break;
+    case 'rectangular_pyramid':
+      base = {
+        id,
+        label: `Rect. Pyramid ${count}`,
+        kind,
+        params: { baseEdge: 44, baseDepth: 28, height: 68 },
+        transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
+        visible: true,
+      };
+      break;
+    case 'csg_block':
+      base = {
+        id,
+        label: `CSG Block ${count}`,
+        kind,
+        params: {
+          csgOps: [
+            { op: 'base', shape: 'box', dims: [60, 40, 40], position: [0, 20, 0], rotationDeg: [0, 0, 0] },
+            { op: 'subtract', shape: 'cylinder', dims: [12, 46, 0], position: [0, 20, 0], rotationDeg: [0, 0, 0] },
+          ],
+        },
+        transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
+        visible: true,
+      };
+      break;
   }
   if (overrideParams) {
     base.params = { ...base.params, ...overrideParams };
@@ -138,6 +192,13 @@ export interface SceneStoreState extends SceneSnapshot {
   gizmoMode: GizmoMode;
   isometric: IsometricViewSettings;
   stepper: StepperState;
+  perspectiveRig: PerspectiveRigState;
+  aiMeta: {
+    parsedQuestion?: string;
+    finalAnswer?: string;
+    usedModel?: string;
+    archetype?: string;
+  } | null;
   activePresetId: string | null;
   orthoZoom: number;
   orthoPanX: number;
@@ -149,6 +210,22 @@ export interface SceneStoreState extends SceneSnapshot {
   setTransformTarget: (target: TransformTarget) => void;
   setGizmoMode: (mode: GizmoMode) => void;
   updateIsometric: (patch: Partial<IsometricViewSettings>) => void;
+  updatePerspectiveRig: (patch: Partial<PerspectiveRigState>) => void;
+  clearAIMeta: () => void;
+  loadAISolution: (payload: {
+    solids: SolidEntity[];
+    stages?: ProjectionStage[];
+    sectionPlane?: SectionPlaneState;
+    viewer?: Partial<PseudoViewerState>;
+    perspectiveRig?: PerspectiveRigState;
+    showSideView?: boolean;
+    aiMeta?: {
+      parsedQuestion?: string;
+      finalAnswer?: string;
+      usedModel?: string;
+      archetype?: string;
+    };
+  }) => void;
   setStepperEnabled: (enabled: boolean) => void;
   setActiveStageIndex: (index: number) => void;
   addProjectionStage: (title?: string, caption?: string) => void;
@@ -191,6 +268,8 @@ export const useSceneStore = create<SceneStoreState>()(
       ...initialCopy,
       isometric: { ...DEFAULT_ISOMETRIC_SETTINGS, ...(initialCopy.isometric ?? {}) },
       stepper: { ...DEFAULT_STEPPER_STATE, ...(initialCopy.stepper ?? {}) },
+      perspectiveRig: { ...DEFAULT_PERSPECTIVE_RIG, ...(initialCopy.perspectiveRig ?? {}) },
+      aiMeta: null,
       selectedSolidId: initialCopy.solids[0]?.id ?? null,
       transformTarget: 'solid',
       gizmoMode: 'translate',
@@ -213,6 +292,43 @@ export const useSceneStore = create<SceneStoreState>()(
           isometric: { ...state.isometric, ...patch },
         })),
 
+      updatePerspectiveRig: (patch) =>
+        set((state) => ({
+          perspectiveRig: { ...state.perspectiveRig, ...patch },
+        })),
+
+      clearAIMeta: () => set({ aiMeta: null }),
+
+      loadAISolution: (payload) =>
+        set((state) => {
+          const stages = payload.stages ?? [];
+          const hasStages = stages.length > 0;
+          const initialSolids =
+            hasStages && stages[0].solidsSnapshot?.length
+              ? stages[0].solidsSnapshot
+              : payload.solids;
+          return {
+            solids: initialSolids,
+            selectedSolidId: initialSolids[0]?.id ?? null,
+            sectionPlane: payload.sectionPlane ?? state.sectionPlane,
+            viewer: payload.viewer ? { ...state.viewer, ...payload.viewer } : state.viewer,
+            perspectiveRig: payload.perspectiveRig ?? DEFAULT_PERSPECTIVE_RIG,
+            drafting:
+              payload.showSideView !== undefined
+                ? { ...state.drafting, showSideView: payload.showSideView }
+                : state.drafting,
+            stepper: {
+              ...DEFAULT_STEPPER_STATE,
+              enabled: hasStages,
+              stages,
+              activeStageIndex: 0,
+              showAllStagesIn2D: hasStages && stages.length > 1,
+            },
+            aiMeta: payload.aiMeta ?? null,
+            activePresetId: null,
+          };
+        }),
+
       setStepperEnabled: (enabled) =>
         set((state) => ({
           stepper: { ...state.stepper, enabled },
@@ -224,21 +340,31 @@ export const useSceneStore = create<SceneStoreState>()(
           if (stages.length === 0) return state;
           const clamped = Math.max(0, Math.min(stages.length - 1, index));
           const stage = stages[clamped];
+          const nextSolids = stage.solidsSnapshot?.length
+            ? stage.solidsSnapshot.map((s) => ({
+                ...s,
+                transform: {
+                  position: [...s.transform.position] as [number, number, number],
+                  rotationDeg: [...s.transform.rotationDeg] as [number, number, number],
+                  pivotMode: s.transform.pivotMode,
+                },
+              }))
+            : state.solids.map((s) =>
+                s.id === stage.solidId
+                  ? {
+                      ...s,
+                      transform: {
+                        position: [...stage.transform.position] as [number, number, number],
+                        rotationDeg: [...stage.transform.rotationDeg] as [number, number, number],
+                        pivotMode: stage.transform.pivotMode,
+                      },
+                    }
+                  : s
+              );
           return {
             stepper: { ...state.stepper, activeStageIndex: clamped },
-            solids: state.solids.map((s) =>
-              s.id === stage.solidId
-                ? {
-                    ...s,
-                    transform: {
-                      position: [...stage.transform.position],
-                      rotationDeg: [...stage.transform.rotationDeg],
-                      pivotMode: stage.transform.pivotMode,
-                    },
-                  }
-                : s
-            ),
-            selectedSolidId: stage.solidId,
+            solids: nextSolids,
+            selectedSolidId: stage.solidId || nextSolids[0]?.id || null,
           };
         }),
 

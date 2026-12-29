@@ -10,15 +10,11 @@ import {
   buildSolidWorldMatrix,
   computeExactDualHLR,
   computeExactPerspectiveHLR,
+  computeExactSideViewHLR,
   type DualHLRResult,
   type PerspectiveHLRResult,
 } from '../projection/hlrProjection';
-import {
-  CUBE_DIRECTIONS,
-  CUBE_UPS,
-  createViewerDepthMaterial,
-  VIEWER_MAX_DIST,
-} from '../shaders/visibilityShader';
+import { VIEWER_MAX_DIST } from '../shaders/visibilityShader';
 import { useSceneStore } from '../store/useSceneStore';
 import type { IsometricDirection, PerspViewMode } from '../types/scene';
 import {
@@ -29,6 +25,7 @@ import {
 import { PerspOverlay2D } from './PerspOverlay2D';
 import { SolidSceneObject } from './SolidSceneObject';
 import { TrueShapePanel } from './TrueShapePanel';
+import { usePass1Depth } from './viewport/usePass1Depth';
 
 const ISO_DIR_VECTORS: Record<IsometricDirection, [number, number, number]> = {
   NE: [1, 1, 1],
@@ -65,6 +62,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
   const drafting = useSceneStore((s) => s.drafting);
   const isometric = useSceneStore((s) => s.isometric);
   const stepper = useSceneStore((s) => s.stepper);
+  const perspectiveRig = useSceneStore((s) => s.perspectiveRig);
   const selectedSolidId = useSceneStore((s) => s.selectedSolidId);
   const transformTarget = useSceneStore((s) => s.transformTarget);
   const gizmoMode = useSceneStore((s) => s.gizmoMode);
@@ -231,41 +229,55 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     };
   }, [stepper.enabled, stepper.animateTransition, stepper.activeStageIndex, stepper.stages]);
 
-  // Offscreen render targets & cameras for Pass 1 (Virtual Pseudo-Viewer)
-  const pass1 = useMemo(() => {
-    const cubeRT = new THREE.WebGLCubeRenderTarget(1024, {
-      format: THREE.RGBAFormat,
-      type: THREE.UnsignedByteType,
-      minFilter: THREE.NearestFilter,
-      magFilter: THREE.NearestFilter,
-      generateMipmaps: false,
-      depthBuffer: true,
-    });
-    const dirRT = new THREE.WebGLRenderTarget(2048, 2048, {
-      format: THREE.RGBAFormat,
-      type: THREE.UnsignedByteType,
-      minFilter: THREE.NearestFilter,
-      magFilter: THREE.NearestFilter,
-      generateMipmaps: false,
-      depthBuffer: true,
-    });
-    const cubeCam = new THREE.PerspectiveCamera(90, 1, 0.5, VIEWER_MAX_DIST);
-    const dirCam = new THREE.PerspectiveCamera(55, 1, 1.0, VIEWER_MAX_DIST);
-    const pipCam = new THREE.PerspectiveCamera(55, 1.33, 1.0, VIEWER_MAX_DIST);
-    const frontCam = new THREE.OrthographicCamera(-100, 100, 100, -100, 1, 1000);
-    const topCam = new THREE.OrthographicCamera(-100, 100, 100, -100, 1, 1000);
-    const depthMat = createViewerDepthMaterial();
+  // Dirty-flagged Pass 1 depth targets & renderer
+  const { pass1, depthDirtyRef, renderPass1IfDirty } = usePass1Depth(
+    solids,
+    viewer,
+    sectionPlane
+  );
 
-    return { cubeRT, dirRT, cubeCam, dirCam, pipCam, frontCam, topCam, depthMat };
-  }, []);
+  // Cached DOMRects updated via ResizeObserver (avoids per-frame layout thrashing)
+  const cachedRectsRef = useRef<{
+    canvas: DOMRect | null;
+    persp: DOMRect | null;
+    iso: DOMRect | null;
+    front: DOMRect | null;
+    top: DOMRect | null;
+    pip: DOMRect | null;
+  }>({
+    canvas: null,
+    persp: null,
+    iso: null,
+    front: null,
+    top: null,
+    pip: null,
+  });
 
   useEffect(() => {
-    return () => {
-      pass1.cubeRT.dispose();
-      pass1.dirRT.dispose();
-      pass1.depthMat.dispose();
+    const updateRects = () => {
+      cachedRectsRef.current = {
+        canvas: gl.domElement.getBoundingClientRect(),
+        persp: refs.perspRef.current?.getBoundingClientRect() ?? null,
+        iso: refs.isoRef.current?.getBoundingClientRect() ?? null,
+        front: refs.frontRef.current?.getBoundingClientRect() ?? null,
+        top: refs.topRef.current?.getBoundingClientRect() ?? null,
+        pip: refs.pipRef.current?.getBoundingClientRect() ?? null,
+      };
     };
-  }, [pass1]);
+    updateRects();
+    const ro = new ResizeObserver(updateRects);
+    ro.observe(gl.domElement);
+    if (refs.perspRef.current) ro.observe(refs.perspRef.current);
+    if (refs.isoRef.current) ro.observe(refs.isoRef.current);
+    if (refs.frontRef.current) ro.observe(refs.frontRef.current);
+    if (refs.topRef.current) ro.observe(refs.topRef.current);
+    if (refs.pipRef.current) ro.observe(refs.pipRef.current);
+    window.addEventListener('resize', updateRects);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateRects);
+    };
+  }, [gl.domElement, refs, isometric.visible, drafting.showTrueViewerPiP]);
 
   // Build world-space section slice cap & 45-deg hatch lines
   const sectionSlice = useMemo(() => {
@@ -366,12 +378,15 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     };
   }, [localGazeConeGeo]);
 
-  // Helper vectors reused every frame
-  const lookTargetTmp = useMemo(() => new THREE.Vector3(), []);
+  // Helper vectors & matrices reused every frame (zero per-frame allocations)
   const viewDirTmp = useMemo(() => new THREE.Vector3(), []);
   const liveViewerPosTmp = useMemo(() => new THREE.Vector3(), []);
   const liveViewerTargetTmp = useMemo(() => new THREE.Vector3(), []);
   const liveForwardTmp = useMemo(() => new THREE.Vector3(), []);
+  const storedPosTmp = useMemo(() => new THREE.Vector3(), []);
+  const storedTargetTmp = useMemo(() => new THREE.Vector3(), []);
+  const vDirTmp = useMemo(() => new THREE.Vector3(), []);
+  const viewerViewProjTmp = useMemo(() => new THREE.Matrix4(), []);
 
   // Main Two-Pass + Multi-Viewport Scissor Render Loop (priority 1 takes over rendering)
   useFrame(() => {
@@ -390,6 +405,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
         grp.updateMatrixWorld(true);
         if (rawT >= 1) {
           stageAnimRef.current = null;
+          depthDirtyRef.current = true;
         }
       } else {
         stageAnimRef.current = null;
@@ -408,21 +424,22 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       }
     }
 
-    const canvasRect = gl.domElement.getBoundingClientRect();
-    const perspRect = refs.perspRef.current?.getBoundingClientRect();
-    const isoRect = refs.isoRef.current?.getBoundingClientRect();
-    const frontRect = refs.frontRef.current?.getBoundingClientRect();
-    const topRect = refs.topRef.current?.getBoundingClientRect();
-    const pipRect = refs.pipRef.current?.getBoundingClientRect();
+    const rects = cachedRectsRef.current;
+    const canvasRect = rects.canvas ?? gl.domElement.getBoundingClientRect();
+    const perspRect = rects.persp ?? refs.perspRef.current?.getBoundingClientRect();
+    const isoRect = rects.iso ?? refs.isoRef.current?.getBoundingClientRect();
+    const frontRect = rects.front ?? refs.frontRef.current?.getBoundingClientRect();
+    const topRect = rects.top ?? refs.topRef.current?.getBoundingClientRect();
+    const pipRect = rects.pip ?? refs.pipRef.current?.getBoundingClientRect();
 
     if (!perspRect || canvasRect.width < 10 || canvasRect.height < 10) return;
 
     const sec = resolveSectionPlane(sectionPlane);
 
     // Resolve live viewer pose (uses live gizmo transform while dragging for 60fps updates!)
-    const storedPos = new THREE.Vector3(...viewer.position);
-    const storedTarget = new THREE.Vector3(...viewer.target);
-    const aimDist = Math.max(20, storedPos.distanceTo(storedTarget));
+    storedPosTmp.set(viewer.position[0], viewer.position[1], viewer.position[2]);
+    storedTargetTmp.set(viewer.target[0], viewer.target[1], viewer.target[2]);
+    const aimDist = Math.max(20, storedPosTmp.distanceTo(storedTargetTmp));
 
     if (
       isGizmoDraggingRef.current &&
@@ -439,76 +456,42 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
           .copy(liveViewerPosTmp)
           .addScaledVector(liveForwardTmp, aimDist);
       } else {
-        liveViewerTargetTmp.copy(storedTarget);
+        liveViewerTargetTmp.copy(storedTargetTmp);
       }
     } else {
-      liveViewerPosTmp.copy(storedPos);
-      liveViewerTargetTmp.copy(storedTarget);
+      liveViewerPosTmp.copy(storedPosTmp);
+      liveViewerTargetTmp.copy(storedTargetTmp);
     }
 
     const vPos = liveViewerPosTmp;
     const vTarget = liveViewerTargetTmp;
-    const vDir = vTarget.clone().sub(vPos);
-    if (vDir.lengthSq() < 1e-6) vDir.set(0, -0.3, -1);
-    vDir.normalize();
+    vDirTmp.copy(vTarget).sub(vPos);
+    if (vDirTmp.lengthSq() < 1e-6) vDirTmp.set(0, -0.3, -1);
+    vDirTmp.normalize();
 
     // Sync world matrices before Pass 1
     scene.updateMatrixWorld();
 
     // =========================================================================
-    // PASS 1: Virtual Pseudo-Viewer Offscreen Depth Pass
+    // PASS 1: Dirty-Flagged Virtual Pseudo-Viewer Offscreen Depth Pass
     // =========================================================================
     const prevHelpersVis = helpersGroupRef.current?.visible ?? true;
     const prevTransformVis = transformWrapperRef.current?.visible ?? true;
-    if (helpersGroupRef.current) helpersGroupRef.current.visible = false;
-    if (isoAxesGroupRef.current) isoAxesGroupRef.current.visible = false;
-    if (transformWrapperRef.current) transformWrapperRef.current.visible = false;
-    for (const toggle of edgeTogglesRef.current.values()) {
-      toggle(false, false, orthoZoom);
-    }
+    const forcePass1 = isGizmoDraggingRef.current || Boolean(stageAnimRef.current);
+    const dynamicMaxDist = Math.max(VIEWER_MAX_DIST, vPos.length() * 2 + 300);
 
-    pass1.depthMat.uniforms.uViewerPos.value.copy(vPos);
-    pass1.depthMat.uniforms.uSectionEnabled.value = sec.enabled ? 1.0 : 0.0;
-    pass1.depthMat.uniforms.uSectionOrigin.value.copy(sec.origin);
-    pass1.depthMat.uniforms.uSectionNormal.value.copy(sec.normal);
-
-    scene.overrideMaterial = pass1.depthMat;
-    gl.setScissorTest(false);
-    gl.setClearColor('#ffffff', 1);
-
-    if (viewer.mode === 'omnidirectional') {
-      pass1.cubeCam.position.copy(vPos);
-      for (let face = 0; face < 6; face++) {
-        pass1.cubeCam.up.copy(CUBE_UPS[face]);
-        lookTargetTmp.copy(vPos).add(CUBE_DIRECTIONS[face]);
-        pass1.cubeCam.lookAt(lookTargetTmp);
-        pass1.cubeCam.updateMatrixWorld();
-        gl.setRenderTarget(pass1.cubeRT, face);
-        gl.clear(true, true, true);
-        gl.render(scene, pass1.cubeCam);
+    if (forcePass1 || depthDirtyRef.current) {
+      if (helpersGroupRef.current) helpersGroupRef.current.visible = false;
+      if (isoAxesGroupRef.current) isoAxesGroupRef.current.visible = false;
+      if (transformWrapperRef.current) transformWrapperRef.current.visible = false;
+      for (const toggle of edgeTogglesRef.current.values()) {
+        toggle(false, false, orthoZoom);
       }
-    } else {
-      pass1.dirCam.fov = viewer.fovDeg;
-      pass1.dirCam.aspect = 1.0;
-      pass1.dirCam.near = 1.0;
-      pass1.dirCam.far = VIEWER_MAX_DIST;
-      pass1.dirCam.position.copy(vPos);
-      pass1.dirCam.up.set(0, 1, 0);
-      pass1.dirCam.lookAt(vTarget);
-      pass1.dirCam.updateProjectionMatrix();
-      pass1.dirCam.updateMatrixWorld();
-      pass1.dirCam.matrixWorldInverse.copy(pass1.dirCam.matrixWorld).invert();
-
-      gl.setRenderTarget(pass1.dirRT);
-      gl.clear(true, true, true);
-      gl.render(scene, pass1.dirCam);
+      renderPass1IfDirty(gl, scene, vPos, vTarget, sec, dynamicMaxDist, forcePass1);
     }
-
-    gl.setRenderTarget(null);
-    scene.overrideMaterial = null;
 
     // Update shared Pass 2 uniforms on all solid materials
-    const viewerViewProj = new THREE.Matrix4().multiplyMatrices(
+    viewerViewProjTmp.multiplyMatrices(
       pass1.dirCam.projectionMatrix,
       pass1.dirCam.matrixWorldInverse
     );
@@ -516,12 +499,13 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
 
     for (const mat of solidMaterialsRef.current.values()) {
       mat.uniforms.uViewerPos.value.copy(vPos);
-      mat.uniforms.uViewerDir.value.copy(vDir);
+      mat.uniforms.uViewerDir.value.copy(vDirTmp);
       mat.uniforms.uViewerMode.value = viewer.mode === 'omnidirectional' ? 0.0 : 1.0;
       mat.uniforms.uViewerCosHalfFov.value = cosHalfFov;
-      (mat.uniforms.uViewerViewProj.value as THREE.Matrix4).copy(viewerViewProj);
+      (mat.uniforms.uViewerViewProj.value as THREE.Matrix4).copy(viewerViewProjTmp);
       mat.uniforms.uCubeDepthMap.value = pass1.cubeRT.texture;
       mat.uniforms.uDirDepthMap.value = pass1.dirRT.texture;
+      mat.uniforms.uMaxDist.value = dynamicMaxDist;
       mat.uniforms.uHighlightStyle.value =
         viewer.highlightStyle === 'hatch_shadow' ? 1.0 : 0.0;
       mat.uniforms.uSectionEnabled.value = sec.enabled ? 1.0 : 0.0;
@@ -1015,10 +999,36 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
         </group>
 
         {/* Sight Rays to Selected Solid Vertices */}
-        {viewer.showSightRays && (
+        {(viewer.showSightRays || (perspectiveRig.enabled && perspectiveRig.showVisualRays)) && (
           <lineSegments geometry={sightRaysGeo}>
             <lineBasicMaterial color="#0ea5e9" transparent opacity={0.48} />
           </lineSegments>
+        )}
+
+        {/* Perspective Visual-Ray Rig: Picture Plane (PP), Ground Line (GL), Horizon Line (HL) */}
+        {perspectiveRig.enabled && (
+          <group position={[0, 0, perspectiveRig.ppOffsetZ]}>
+            <mesh position={[0, 50, 0]}>
+              <planeGeometry args={[220, 120]} />
+              <meshBasicMaterial
+                color="#818cf8"
+                transparent
+                opacity={0.14}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            </mesh>
+            {/* Ground Line (GL) */}
+            <mesh position={[0, perspectiveRig.groundY, 0.2]}>
+              <boxGeometry args={[220, 0.8, 0.4]} />
+              <meshBasicMaterial color="#0f172a" />
+            </mesh>
+            {/* Horizon Line (HL) */}
+            <mesh position={[0, perspectiveRig.horizonY, 0.2]}>
+              <boxGeometry args={[220, 0.8, 0.4]} />
+              <meshBasicMaterial color="#4f46e5" />
+            </mesh>
+          </group>
         )}
       </group>
 
@@ -1236,6 +1246,12 @@ export function ViewportWorkspace() {
     if (!drafting.useExactVectorHLR) return null;
     return computeExactDualHLR(solids, sectionPlane);
   }, [drafting.useExactVectorHLR, solids, sectionPlane]);
+
+  // Exact BVH HLR computation for Profile Side View (when toggled)
+  const sideHlrResult = useMemo(() => {
+    if (!drafting.showSideView) return null;
+    return computeExactSideViewHLR(solids, sectionPlane);
+  }, [drafting.showSideView, solids, sectionPlane]);
 
   // Exact BVH HLR & vertex labels for Perspective View when in 2D View or BVH HLR mode
   const perspHlrResult: PerspectiveHLRResult | null = useMemo(() => {
@@ -2114,6 +2130,75 @@ export function ViewportWorkspace() {
             >
               Fit 2D
             </button>
+
+            {/* Toggleable Profile Side View (PP) */}
+            {drafting.showSideView && sideHlrResult && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                className="absolute top-10 right-2 bottom-2 w-[42%] z-25 rounded-lg bg-[#fafbfd]/95 backdrop-blur border border-slate-300 shadow-md flex flex-col overflow-hidden"
+              >
+                <div className="flex items-center justify-between px-2 py-1 border-b border-slate-200 bg-white/90">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-700">
+                    Side View (PP)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => updateDrafting({ showSideView: false })}
+                    className="text-slate-400 hover:text-slate-800"
+                    title="Hide Side View"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+                <svg
+                  className="flex-1 w-full h-full"
+                  viewBox={`${sideHlrResult.bounds.minX - 14} ${-(sideHlrResult.bounds.maxY + 14)} ${Math.max(40, sideHlrResult.bounds.maxX - sideHlrResult.bounds.minX + 28)} ${Math.max(40, sideHlrResult.bounds.maxY - sideHlrResult.bounds.minY + 28)}`}
+                  preserveAspectRatio="xMidYMid meet"
+                >
+                  {sideHlrResult.hatchSegments.map((h, idx) => (
+                    <line
+                      key={`sh-${idx}`}
+                      x1={h.x1}
+                      y1={-h.y1}
+                      x2={h.x2}
+                      y2={-h.y2}
+                      stroke="#dc2626"
+                      strokeWidth={0.7}
+                    />
+                  ))}
+                  {drafting.showHiddenEdges &&
+                    sideHlrResult.segments
+                      .filter((s) => s.hidden)
+                      .map((s, idx) => (
+                        <line
+                          key={`shs-${idx}`}
+                          x1={s.x1}
+                          y1={-s.y1}
+                          x2={s.x2}
+                          y2={-s.y2}
+                          stroke="#475569"
+                          strokeWidth={0.95}
+                          strokeDasharray="3.5 2.5"
+                        />
+                      ))}
+                  {sideHlrResult.segments
+                    .filter((s) => !s.hidden)
+                    .map((s, idx) => (
+                      <line
+                        key={`svs-${idx}`}
+                        x1={s.x1}
+                        y1={-s.y1}
+                        x2={s.x2}
+                        y2={-s.y2}
+                        stroke="#0f172a"
+                        strokeWidth={1.35}
+                        strokeLinecap="round"
+                      />
+                    ))}
+                </svg>
+              </div>
+            )}
           </div>
 
           {/* Central Bold X — Y Reference Line Divider */}

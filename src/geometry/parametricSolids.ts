@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { PivotMode, SolidEntity } from '../types/scene';
+import { buildCsgGeometry } from './csgBuilder';
 
 export interface LabeledFeatureVertex {
   id: string;
@@ -187,7 +188,11 @@ function buildConeOrFrustum(solid: SolidEntity): BuiltSolidAsset {
   const segs = 72;
   const rBot = Math.max(2, solid.params.baseRadius ?? 28);
   const rTop =
-    solid.kind === 'cone' ? 0 : Math.max(0.5, solid.params.topRadius ?? rBot * 0.45);
+    solid.kind === 'cylinder'
+      ? rBot
+      : solid.kind === 'cone'
+        ? 0
+        : Math.max(0.5, solid.params.topRadius ?? rBot * 0.45);
   const h = Math.max(2, solid.params.height ?? 70);
 
   const pivotOffset = getPivotOffset(solid.transform.pivotMode, h, rBot, rTop, rBot);
@@ -380,6 +385,142 @@ function buildSphere(solid: SolidEntity): BuiltSolidAsset {
   };
 }
 
+function buildRectangularSolid(solid: SolidEntity): BuiltSolidAsset {
+  const w = Math.max(4, solid.params.baseEdge ?? 42);
+  const d = Math.max(4, solid.params.baseDepth ?? 26);
+  const h = Math.max(4, solid.params.height ?? 62);
+  const isPyramid = solid.kind === 'rectangular_pyramid';
+
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+  const pivotOffset =
+    solid.transform.pivotMode === 'centroid'
+      ? new THREE.Vector3(0, isPyramid ? -h * 0.25 : -h * 0.5, 0)
+      : solid.transform.pivotMode === 'base_edge' ||
+          solid.transform.pivotMode === 'base_corner'
+        ? new THREE.Vector3(-hw, 0, 0)
+        : new THREE.Vector3(0, 0, 0);
+
+  const botVerts = [
+    new THREE.Vector3(-hw, 0, hd).add(pivotOffset),
+    new THREE.Vector3(hw, 0, hd).add(pivotOffset),
+    new THREE.Vector3(hw, 0, -hd).add(pivotOffset),
+    new THREE.Vector3(-hw, 0, -hd).add(pivotOffset),
+  ];
+
+  const positions: number[] = [];
+  const pushTri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => {
+    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+  };
+
+  // Bottom cap (CCW looking from -Y: 0 -> 2 -> 1, 0 -> 3 -> 2)
+  pushTri(botVerts[0], botVerts[2], botVerts[1]);
+  pushTri(botVerts[0], botVerts[3], botVerts[2]);
+
+  const featureVertices: LabeledFeatureVertex[] = botVerts.map((v, i) => ({
+    id: `${solid.id}-b-${i}`,
+    baseLabel: String.fromCharCode(97 + i),
+    localPos: v.clone(),
+    isTop: false,
+  }));
+
+  if (isPyramid) {
+    const apex = new THREE.Vector3(0, h, 0).add(pivotOffset);
+    for (let i = 0; i < 4; i++) {
+      pushTri(botVerts[i], botVerts[(i + 1) % 4], apex);
+    }
+    featureVertices.push({
+      id: `${solid.id}-apex`,
+      baseLabel: 'o',
+      localPos: apex.clone(),
+      isTop: true,
+    });
+  } else {
+    const topVerts = [
+      new THREE.Vector3(-hw, h, hd).add(pivotOffset),
+      new THREE.Vector3(hw, h, hd).add(pivotOffset),
+      new THREE.Vector3(hw, h, -hd).add(pivotOffset),
+      new THREE.Vector3(-hw, h, -hd).add(pivotOffset),
+    ];
+    pushTri(topVerts[0], topVerts[1], topVerts[2]);
+    pushTri(topVerts[0], topVerts[2], topVerts[3]);
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      pushTri(botVerts[i], botVerts[j], topVerts[j]);
+      pushTri(botVerts[i], topVerts[j], topVerts[i]);
+    }
+    topVerts.forEach((v, i) => {
+      featureVertices.push({
+        id: `${solid.id}-t-${i}`,
+        baseLabel: `${i + 1}`,
+        localPos: v.clone(),
+        isTop: true,
+      });
+    });
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.computeVertexNormals();
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+
+  const edgesGeometry = new THREE.EdgesGeometry(geometry, 1);
+
+  return {
+    geometry,
+    edgesGeometry,
+    wireOverlayGeometry: null,
+    featureVertices,
+    meta: {
+      isConeLike: false,
+      isSphere: false,
+      baseCenterLocal: new THREE.Vector3(0, 0, 0).add(pivotOffset),
+      topCenterLocal: new THREE.Vector3(0, h, 0).add(pivotOffset),
+      baseRadius: Math.hypot(hw, hd),
+      topRadius: isPyramid ? 0 : Math.hypot(hw, hd),
+    },
+  };
+}
+
+function buildCsgSolid(solid: SolidEntity): BuiltSolidAsset {
+  const geometry = buildCsgGeometry(
+    solid.params.csgOps ?? [],
+    solid.transform.pivotMode
+  );
+  const edgesGeometry = new THREE.EdgesGeometry(geometry, 20);
+  const box = geometry.boundingBox ?? new THREE.Box3();
+  const center = box.getCenter(new THREE.Vector3());
+
+  return {
+    geometry,
+    edgesGeometry,
+    wireOverlayGeometry: null,
+    featureVertices: [
+      {
+        id: `${solid.id}-base-center`,
+        baseLabel: 'c',
+        localPos: new THREE.Vector3(center.x, box.min.y, center.z),
+        isTop: false,
+      },
+      {
+        id: `${solid.id}-top-center`,
+        baseLabel: 'o',
+        localPos: new THREE.Vector3(center.x, box.max.y, center.z),
+        isTop: true,
+      },
+    ],
+    meta: {
+      isConeLike: false,
+      isSphere: false,
+      baseCenterLocal: new THREE.Vector3(center.x, box.min.y, center.z),
+      topCenterLocal: new THREE.Vector3(center.x, box.max.y, center.z),
+      baseRadius: Math.max(10, (box.max.x - box.min.x) * 0.5),
+      topRadius: Math.max(10, (box.max.x - box.min.x) * 0.5),
+    },
+  };
+}
+
 export function buildSolidAsset(solid: SolidEntity): BuiltSolidAsset {
   switch (solid.kind) {
     case 'cube':
@@ -387,9 +528,15 @@ export function buildSolidAsset(solid: SolidEntity): BuiltSolidAsset {
     case 'pyramid':
     case 'pyramid_frustum':
       return buildPolygonalSolid(solid);
+    case 'rectangular_prism':
+    case 'rectangular_pyramid':
+      return buildRectangularSolid(solid);
+    case 'cylinder':
     case 'cone':
     case 'cone_frustum':
       return buildConeOrFrustum(solid);
+    case 'csg_block':
+      return buildCsgSolid(solid);
     case 'sphere':
       return buildSphere(solid);
   }

@@ -5,17 +5,40 @@ export type SolidKind =
   | 'pyramid_frustum'
   | 'cone'
   | 'cone_frustum'
+  | 'cylinder'
+  | 'rectangular_prism'
+  | 'rectangular_pyramid'
+  | 'csg_block'
   | 'sphere';
 
-export type PivotMode = 'base_center' | 'centroid' | 'base_edge';
+export type PivotMode = 'base_center' | 'centroid' | 'base_edge' | 'base_corner';
+
+export interface CsgOp {
+  op: 'base' | 'union' | 'subtract';
+  shape: 'box' | 'cylinder' | 'wedge' | 'slot';
+  dims: [number, number, number];
+  position: [number, number, number];
+  rotationDeg: [number, number, number];
+}
+
+export interface GeodesicPathSpec {
+  enabled: boolean;
+  startAngleDeg: number;
+  startHeightFrac: number;
+  endAngleDeg: number;
+  endHeightFrac: number;
+}
 
 export interface SolidParams {
   sides?: number;       // 3, 4 = square, 5 = pentagonal, 6 = hexagonal, 8 = octagonal
-  baseEdge?: number;    // mm (polygonal solids)
+  baseEdge?: number;    // mm (polygonal solids / width for rectangular)
+  baseDepth?: number;   // mm (depth for rectangular prism/pyramid)
   topEdge?: number;     // mm (pyramid frustums)
-  baseRadius?: number;  // mm (cones / spheres)
+  baseRadius?: number;  // mm (cones / cylinders / spheres)
   topRadius?: number;   // mm (cone frustums)
   height?: number;      // mm
+  csgOps?: CsgOp[];     // Ordered boolean CSG steps (for csg_block or drilled holes)
+  geodesicPath?: GeodesicPathSpec; // Optional shortest path on cone surface
 }
 
 export interface SolidTransform {
@@ -44,10 +67,18 @@ export interface PseudoViewerState {
 
 export interface SectionPlaneState {
   enabled: boolean;
-  axis: 'horizontal' | 'vertical_vp' | 'inclined';
+  axis: 'horizontal' | 'vertical_vp' | 'inclined' | 'inclined_vp';
   positionMm: number;  // Offset along active axis (or height above HP for inclined)
-  tiltDeg: number;     // Inclination angle in degrees (for inclined mode)
+  tiltDeg: number;     // Inclination angle in degrees (for inclined / inclined_vp mode)
   flip: boolean;       // Flip which half is kept
+}
+
+export interface PerspectiveRigState {
+  enabled: boolean;
+  ppOffsetZ: number;
+  groundY: number;
+  horizonY: number;
+  showVisualRays: boolean;
 }
 
 export type PerspViewMode = 'shaded' | 'shaded_hidden' | 'drafting_2d';
@@ -70,6 +101,7 @@ export interface DraftingSettings {
   showShadingIn2D: boolean;
   useExactVectorHLR: boolean;
   showTrueViewerPiP: boolean;
+  showSideView?: boolean;
   showHPPlane: boolean;
   showVPPlane: boolean;
   showGrid: boolean;
@@ -86,6 +118,7 @@ export interface ProjectionStage {
   caption: string;
   solidId: string;
   transform: SolidEntity['transform'];
+  solidsSnapshot?: SolidEntity[];
   sectionPlane?: SectionPlaneState;
 }
 
@@ -104,6 +137,7 @@ export interface SceneSnapshot {
   drafting: DraftingSettings;
   isometric?: IsometricViewSettings;
   stepper?: StepperState;
+  perspectiveRig?: PerspectiveRigState;
 }
 
 export interface PresetTemplate {

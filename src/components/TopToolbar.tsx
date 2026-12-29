@@ -6,6 +6,7 @@ import {
   Eye,
   FileCode2,
   FileText,
+  KeyRound,
   Layers,
   Redo2,
   Sparkles,
@@ -14,10 +15,14 @@ import {
   UnfoldHorizontal,
   Upload,
 } from 'lucide-react';
+import { getSavedApiKeys } from '../ai/apiKeyStore';
 import { downloadDraftingPDF, downloadDraftingSVG } from '../projection/exportDrafting';
 import { PRESET_TEMPLATES } from '../store/presets';
 import { useSceneStore } from '../store/useSceneStore';
 import { DevelopmentModal } from './DevelopmentModal';
+import { AISolverModal } from './AISolverModal';
+import { AIStepsDrawer } from './AIStepsDrawer';
+import { ApiKeysModal } from './ApiKeysModal';
 
 export function TopToolbar() {
   const solids = useSceneStore((s) => s.solids);
@@ -35,7 +40,16 @@ export function TopToolbar() {
 
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [devModalOpen, setDevModalOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [keysModalOpen, setKeysModalOpen] = useState(false);
+  const [savedKeyCount, setSavedKeyCount] = useState(() => getSavedApiKeys().length);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sync = () => setSavedKeyCount(getSavedApiKeys().length);
+    window.addEventListener('orthosight-api-keys-changed', sync);
+    return () => window.removeEventListener('orthosight-api-keys-changed', sync);
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -277,6 +291,11 @@ export function TopToolbar() {
           label="Viewer PiP"
         />
         <TogglePill
+          active={Boolean(drafting.showSideView)}
+          onClick={() => updateDrafting({ showSideView: !drafting.showSideView })}
+          label="Side View"
+        />
+        <TogglePill
           active={isometric.visible}
           onClick={() => updateIsometric({ visible: !isometric.visible })}
           label="Iso View"
@@ -284,8 +303,26 @@ export function TopToolbar() {
         />
       </div>
 
-      {/* Right: Develop & Vector Exports */}
+      {/* Right: API Keys, AI Solve, Develop & Vector Exports */}
       <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => setKeysModalOpen(true)}
+          title="Configure Gemini API Keys for AI Solver"
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-amber-200 bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-900 shadow-2xs transition-colors whitespace-nowrap"
+        >
+          <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+          <span>{savedKeyCount > 0 ? `Keys (${savedKeyCount})` : 'API Keys'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setAiModalOpen(true)}
+          title="Upload question image for AI-to-3D solution"
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-violet-200 bg-violet-50 hover:bg-violet-100 text-[11px] font-semibold text-violet-800 shadow-2xs transition-colors whitespace-nowrap"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-violet-600" />
+          <span>AI Solve</span>
+        </button>
         <button
           type="button"
           onClick={() => setDevModalOpen(true)}
@@ -333,6 +370,19 @@ export function TopToolbar() {
         isOpen={devModalOpen}
         onClose={() => setDevModalOpen(false)}
       />
+      <AISolverModal
+        isOpen={aiModalOpen}
+        onClose={() => setAiModalOpen(false)}
+        onOpenKeys={() => {
+          setAiModalOpen(false);
+          setKeysModalOpen(true);
+        }}
+      />
+      <ApiKeysModal
+        isOpen={keysModalOpen}
+        onClose={() => setKeysModalOpen(false)}
+      />
+      <AIStepsDrawer />
     </header>
   );
 }

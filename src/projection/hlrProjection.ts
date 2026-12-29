@@ -95,10 +95,17 @@ export function clipSegmentByPlane(
   return da <= 1e-4 ? [a, hit] : [hit, b];
 }
 
-function projectToView2D(p: THREE.Vector3, view: 'front' | 'top'): [number, number] {
+function projectToView2D(
+  p: THREE.Vector3,
+  view: 'front' | 'top' | 'side'
+): [number, number] {
   if (view === 'front') {
     // Front view (VP): +X right, +Y up
     return [p.x, p.y];
+  }
+  if (view === 'side') {
+    // Right/Profile Side View (PP): +Z right (or -Z), +Y up
+    return [-p.z, p.y];
   }
   // Top view (HP): +X right, +Z downward (returned as positive Z so callers map cleanly)
   return [p.x, p.z];
@@ -108,11 +115,15 @@ function runSingleViewHLR(
   bvh: MeshBVH | null,
   edges3D: Array<[THREE.Vector3, THREE.Vector3]>,
   hatch3D: Array<[THREE.Vector3, THREE.Vector3]>,
-  view: 'front' | 'top'
+  view: 'front' | 'top' | 'side',
+  rayDist: number
 ): HLRViewResult {
   const viewDir =
-    view === 'front' ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, -1, 0);
-  const rayDist = 500;
+    view === 'front'
+      ? new THREE.Vector3(0, 0, -1)
+      : view === 'side'
+        ? new THREE.Vector3(-1, 0, 0)
+        : new THREE.Vector3(0, -1, 0);
   const ray = new THREE.Ray();
   const originTmp = new THREE.Vector3();
   const ptTmp = new THREE.Vector3();
@@ -215,18 +226,25 @@ function runSingleViewHLR(
   };
 }
 
-export function computeExactDualHLR(
+export interface PreparedHLRScene {
+  bvh: MeshBVH | null;
+  mergedGeo: THREE.BufferGeometry | null;
+  sharedEdges3D: Array<[THREE.Vector3, THREE.Vector3]>;
+  hatch3D: Array<[THREE.Vector3, THREE.Vector3]>;
+  sceneRadius: number;
+  rayDist: number;
+  dispose: () => void;
+}
+
+export function prepareHLRScene(
   solids: SolidEntity[],
   sectionState: SectionPlaneState
-): DualHLRResult {
-  const tStart = performance.now();
+): PreparedHLRScene {
   const sec = resolveSectionPlane(sectionState);
-
   const mergedTriPositions: number[] = [];
   const worldGeomsForSlice: THREE.BufferGeometry[] = [];
   const sharedEdges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
-  const frontExtraEdges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
-  const topExtraEdges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
+  const sceneBox = new THREE.Box3();
 
   const vA = new THREE.Vector3();
   const vB = new THREE.Vector3();
@@ -239,9 +257,10 @@ export function computeExactDualHLR(
 
     const worldGeo = asset.geometry.clone();
     worldGeo.applyMatrix4(worldMat);
+    worldGeo.computeBoundingBox();
+    if (worldGeo.boundingBox) sceneBox.union(worldGeo.boundingBox);
     worldGeomsForSlice.push(worldGeo);
 
-    // Collect triangles (clipped by section plane if active)
     const pos = worldGeo.getAttribute('position');
     if (pos) {
       for (let i = 0; i + 2 < pos.count; i += 3) {
@@ -267,7 +286,6 @@ export function computeExactDualHLR(
       }
     }
 
-    // Collect sharp edges (EdgesGeometry)
     const edgePos = asset.edgesGeometry.getAttribute('position');
     if (edgePos) {
       for (let i = 0; i + 1 < edgePos.count; i += 2) {
@@ -282,45 +300,9 @@ export function computeExactDualHLR(
       }
     }
 
-    // Collect analytical curved silhouettes per orthographic direction
-    if (asset.meta.isConeLike || asset.meta.isSphere) {
-      const fSil = computeCurvedSilhouetteSegments(
-        asset.meta,
-        worldMat,
-        new THREE.Vector3(0, 0, -1)
-      );
-      for (let i = 0; i + 5 < fSil.length; i += 6) {
-        const p0 = new THREE.Vector3(fSil[i], fSil[i + 1], fSil[i + 2]);
-        const p1 = new THREE.Vector3(fSil[i + 3], fSil[i + 4], fSil[i + 5]);
-        if (sec.enabled) {
-          const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
-          if (clipped) frontExtraEdges3D.push(clipped);
-        } else {
-          frontExtraEdges3D.push([p0, p1]);
-        }
-      }
-
-      const tSil = computeCurvedSilhouetteSegments(
-        asset.meta,
-        worldMat,
-        new THREE.Vector3(0, -1, 0)
-      );
-      for (let i = 0; i + 5 < tSil.length; i += 6) {
-        const p0 = new THREE.Vector3(tSil[i], tSil[i + 1], tSil[i + 2]);
-        const p1 = new THREE.Vector3(tSil[i + 3], tSil[i + 4], tSil[i + 5]);
-        if (sec.enabled) {
-          const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
-          if (clipped) topExtraEdges3D.push(clipped);
-        } else {
-          topExtraEdges3D.push([p0, p1]);
-        }
-      }
-    }
-
     disposeSolidAsset(asset);
   }
 
-  // Section boundary + hatch lines
   const hatch3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
   if (sec.enabled && worldGeomsForSlice.length > 0) {
     const slice = computeSectionSlice(worldGeomsForSlice, sec.origin, sec.normal);
@@ -342,7 +324,6 @@ export function computeExactDualHLR(
         ]);
       }
     }
-    // Add cap triangles to BVH so the cut solid stays opaque when raycasted
     const cPos = slice.capMeshGeometry.getAttribute('position');
     if (cPos) {
       for (let i = 0; i + 2 < cPos.count; i += 3) {
@@ -371,26 +352,116 @@ export function computeExactDualHLR(
     bvh = new MeshBVH(mergedGeo);
   }
 
-  const front = runSingleViewHLR(
+  const size = sceneBox.isEmpty()
+    ? new THREE.Vector3(100, 100, 100)
+    : sceneBox.getSize(new THREE.Vector3());
+  const sceneRadius = Math.max(80, size.length() * 0.6);
+  const rayDist = Math.max(500, sceneRadius * 3);
+
+  return {
     bvh,
-    [...sharedEdges3D, ...frontExtraEdges3D],
+    mergedGeo,
+    sharedEdges3D,
     hatch3D,
-    'front'
+    sceneRadius,
+    rayDist,
+    dispose: () => {
+      mergedGeo?.dispose();
+    },
+  };
+}
+
+function collectCurvedSilhouettesForDir(
+  solids: SolidEntity[],
+  sec: ReturnType<typeof resolveSectionPlane>,
+  dir: THREE.Vector3
+): Array<[THREE.Vector3, THREE.Vector3]> {
+  const out: Array<[THREE.Vector3, THREE.Vector3]> = [];
+  for (const solid of solids) {
+    if (!solid.visible) continue;
+    const asset = buildSolidAsset(solid);
+    if (asset.meta.isConeLike || asset.meta.isSphere) {
+      const worldMat = buildSolidWorldMatrix(solid);
+      const sil = computeCurvedSilhouetteSegments(asset.meta, worldMat, dir);
+      for (let i = 0; i + 5 < sil.length; i += 6) {
+        const p0 = new THREE.Vector3(sil[i], sil[i + 1], sil[i + 2]);
+        const p1 = new THREE.Vector3(sil[i + 3], sil[i + 4], sil[i + 5]);
+        if (sec.enabled) {
+          const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
+          if (clipped) out.push(clipped);
+        } else {
+          out.push([p0, p1]);
+        }
+      }
+    }
+    disposeSolidAsset(asset);
+  }
+  return out;
+}
+
+export function computeExactDualHLR(
+  solids: SolidEntity[],
+  sectionState: SectionPlaneState
+): DualHLRResult {
+  const tStart = performance.now();
+  const sec = resolveSectionPlane(sectionState);
+  const prep = prepareHLRScene(solids, sectionState);
+
+  const frontExtraEdges3D = collectCurvedSilhouettesForDir(
+    solids,
+    sec,
+    new THREE.Vector3(0, 0, -1)
   );
-  const top = runSingleViewHLR(
-    bvh,
-    [...sharedEdges3D, ...topExtraEdges3D],
-    hatch3D,
-    'top'
+  const topExtraEdges3D = collectCurvedSilhouettesForDir(
+    solids,
+    sec,
+    new THREE.Vector3(0, -1, 0)
   );
 
-  mergedGeo?.dispose();
+  const front = runSingleViewHLR(
+    prep.bvh,
+    [...prep.sharedEdges3D, ...frontExtraEdges3D],
+    prep.hatch3D,
+    'front',
+    prep.rayDist
+  );
+  const top = runSingleViewHLR(
+    prep.bvh,
+    [...prep.sharedEdges3D, ...topExtraEdges3D],
+    prep.hatch3D,
+    'top',
+    prep.rayDist
+  );
+
+  prep.dispose();
 
   return {
     front,
     top,
     computeMs: Math.round((performance.now() - tStart) * 10) / 10,
   };
+}
+
+export function computeExactSideViewHLR(
+  solids: SolidEntity[],
+  sectionState: SectionPlaneState
+): HLRViewResult {
+  const sec = resolveSectionPlane(sectionState);
+  const prep = prepareHLRScene(solids, sectionState);
+  const sideExtraEdges3D = collectCurvedSilhouettesForDir(
+    solids,
+    sec,
+    new THREE.Vector3(-1, 0, 0)
+  );
+  const side = runSingleViewHLR(
+    prep.bvh,
+    [...prep.sharedEdges3D, ...sideExtraEdges3D],
+    prep.hatch3D,
+    'side',
+    prep.rayDist
+  );
+  prep.dispose();
+  return side;
 }
 
 export interface PerspectiveHLRResult {

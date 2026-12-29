@@ -43,8 +43,12 @@ const SOLID_LIBRARY: Array<{
   { id: 'prism', kind: 'prism', label: 'Polygonal Prism', short: 'Prism' },
   { id: 'pyramid', kind: 'pyramid', label: 'Polygonal Pyramid', short: 'Pyramid' },
   { id: 'pyramid_frustum', kind: 'pyramid_frustum', label: 'Pyramid Frustum', short: 'Pyr. Frustum' },
+  { id: 'rect_prism', kind: 'rectangular_prism', label: 'Rectangular Prism', short: 'Rect. Prism' },
+  { id: 'rect_pyramid', kind: 'rectangular_pyramid', label: 'Rectangular Pyramid', short: 'Rect. Pyr.' },
+  { id: 'cylinder', kind: 'cylinder', label: 'Right Circular Cylinder', short: 'Cylinder' },
   { id: 'cone', kind: 'cone', label: 'Right Cone', short: 'Cone' },
   { id: 'cone_frustum', kind: 'cone_frustum', label: 'Cone Frustum', short: 'Cone Frust.' },
+  { id: 'csg_block', kind: 'csg_block', label: 'CSG Pictorial Block', short: 'CSG Block' },
   { id: 'sphere', kind: 'sphere', label: 'Sphere', short: 'Sphere' },
 ];
 
@@ -307,8 +311,49 @@ export function InspectorSidebar() {
                     </div>
                   )}
 
-                  {/* Cone / Cone Frustum / Sphere parameters */}
-                  {(selectedSolid.kind === 'cone' ||
+                  {/* Rectangular Prism / Pyramid parameters */}
+                  {(selectedSolid.kind === 'rectangular_prism' ||
+                    selectedSolid.kind === 'rectangular_pyramid') && (
+                    <div className="space-y-2.5">
+                      <ParamSlider
+                        label="Base Width (W)"
+                        value={selectedSolid.params.baseEdge ?? 44}
+                        min={6}
+                        max={90}
+                        step={1}
+                        unit="mm"
+                        onChange={(v) =>
+                          updateSolidParams(selectedSolid.id, { baseEdge: v })
+                        }
+                      />
+                      <ParamSlider
+                        label="Base Depth (D)"
+                        value={selectedSolid.params.baseDepth ?? 26}
+                        min={6}
+                        max={90}
+                        step={1}
+                        unit="mm"
+                        onChange={(v) =>
+                          updateSolidParams(selectedSolid.id, { baseDepth: v })
+                        }
+                      />
+                      <ParamSlider
+                        label="Axis Height (h)"
+                        value={selectedSolid.params.height ?? 62}
+                        min={10}
+                        max={130}
+                        step={1}
+                        unit="mm"
+                        onChange={(v) =>
+                          updateSolidParams(selectedSolid.id, { height: v })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {/* Cylinder / Cone / Cone Frustum / Sphere parameters */}
+                  {(selectedSolid.kind === 'cylinder' ||
+                    selectedSolid.kind === 'cone' ||
                     selectedSolid.kind === 'cone_frustum' ||
                     selectedSolid.kind === 'sphere') && (
                     <div className="space-y-2.5">
@@ -763,19 +808,20 @@ export function InspectorSidebar() {
                   <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
                     Plane Orientation
                   </div>
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="grid grid-cols-4 gap-1">
                     {(
                       [
                         ['horizontal', '∥ HP'],
                         ['vertical_vp', '∥ VP'],
-                        ['inclined', 'Inclined'],
+                        ['inclined', '∠ HP'],
+                        ['inclined_vp', '∠ VP'],
                       ] as const
                     ).map(([ax, lbl]) => (
                       <button
                         key={ax}
                         type="button"
                         onClick={() => updateSectionPlane({ axis: ax })}
-                        className={`py-1.5 px-2 rounded-md border text-[11px] font-medium ${
+                        className={`py-1.5 px-1.5 rounded-md border text-[10.5px] font-medium ${
                           sectionPlane.axis === ax
                             ? 'bg-rose-600 text-white border-rose-600'
                             : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -789,7 +835,8 @@ export function InspectorSidebar() {
 
                 <ParamSlider
                   label={
-                    sectionPlane.axis === 'vertical_vp'
+                    sectionPlane.axis === 'vertical_vp' ||
+                    sectionPlane.axis === 'inclined_vp'
                       ? 'Dist from VP (Z)'
                       : 'Cut Height (Y)'
                   }
@@ -801,7 +848,8 @@ export function InspectorSidebar() {
                   onChange={(positionMm) => updateSectionPlane({ positionMm })}
                 />
 
-                {sectionPlane.axis === 'inclined' && (
+                {(sectionPlane.axis === 'inclined' ||
+                  sectionPlane.axis === 'inclined_vp') && (
                   <ParamSlider
                     label="Plane Tilt Angle"
                     value={sectionPlane.tiltDeg}
@@ -1056,6 +1104,15 @@ function ParamSlider({
               const n = Number(e.target.value);
               if (Number.isFinite(n)) onChange(n);
             }}
+            onBlur={(e) => {
+              const n = Number(e.target.value);
+              if (!Number.isFinite(n)) {
+                onChange(min);
+              } else {
+                const clamped = Math.min(max, Math.max(min, n));
+                if (clamped !== value) onChange(clamped);
+              }
+            }}
             className="w-14 text-right font-mono-num text-[11px] font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 focus:outline-none focus:border-sky-500"
           />
           {unit && <span className="text-[10px] text-slate-400 w-5">{unit}</span>}
@@ -1067,6 +1124,9 @@ function ParamSlider({
         max={max}
         step={step}
         value={value}
+        onPointerDown={() => useSceneStore.temporal.getState().pause()}
+        onPointerUp={() => useSceneStore.temporal.getState().resume()}
+        onPointerCancel={() => useSceneStore.temporal.getState().resume()}
         onChange={(e) => onChange(Number(e.target.value))}
         className="cad-slider w-full"
       />

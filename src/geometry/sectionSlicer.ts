@@ -25,6 +25,11 @@ export function resolveSectionPlane(state: SectionPlaneState): SectionPlaneInfo 
   } else if (state.axis === 'vertical_vp') {
     origin = new THREE.Vector3(0, 0, state.positionMm);
     normal = new THREE.Vector3(0, 0, 1);
+  } else if (state.axis === 'inclined_vp') {
+    // Inclined cutting plane perpendicular to HP, inclined to VP at tiltDeg around Y
+    const rad = THREE.MathUtils.degToRad(state.tiltDeg);
+    origin = new THREE.Vector3(0, 0, state.positionMm);
+    normal = new THREE.Vector3(Math.sin(rad), 0, Math.cos(rad)).normalize();
   } else {
     // Inclined cutting plane (perpendicular to VP, inclined to HP at tiltDeg around Z)
     const rad = THREE.MathUtils.degToRad(state.tiltDeg);
@@ -47,14 +52,18 @@ export interface SectionPlaneBasis {
 
 /**
  * Builds an engineering-aligned orthonormal basis (u, v, n) on the cutting plane.
- * For planes perpendicular to VP (horizontal or inclined around Z), u follows the
- * inclined trace in XY and v aligns with +Z so True Shape width/depth matches Top View 1:1.
+ * - Perpendicular to VP (horizontal / inclined_hp): v = (0, 0, 1), u = v x n
+ * - Perpendicular to HP (vertical_vp / inclined_vp): v = (0, 1, 0), u = v x n
  */
 export function getSectionPlaneBasis(planeNormal: THREE.Vector3): SectionPlaneBasis {
   const n = planeNormal.clone().normalize();
   if (Math.abs(n.z) < 0.05) {
-    // Cutting plane is perpendicular to VP -> v = (0, 0, 1), u = v x n
     const v = new THREE.Vector3(0, 0, 1);
+    const u = new THREE.Vector3().crossVectors(v, n).normalize();
+    return { u, v, n };
+  }
+  if (Math.abs(n.y) < 0.05) {
+    const v = new THREE.Vector3(0, 1, 0);
     const u = new THREE.Vector3().crossVectors(v, n).normalize();
     return { u, v, n };
   }
@@ -234,6 +243,8 @@ export function computeSectionSlice(
     const distSq2 = (a: [number, number], b: [number, number]) =>
       (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]);
 
+    const geoLoops: Array<Array<[number, number]>> = [];
+
     for (let startIdx = 0; startIdx < segments2D.length; startIdx++) {
       if (used[startIdx]) continue;
       used[startIdx] = true;
@@ -273,17 +284,12 @@ export function computeSectionSlice(
       }
 
       if (poly.length >= 3) {
-        // Remove duplicate closing point if present
-        if (
-          poly.length > 3 &&
-          distSq2(poly[0], poly[poly.length - 1]) < epsSq
-        ) {
+        if (poly.length > 3 && distSq2(poly[0], poly[poly.length - 1]) < epsSq) {
           poly.pop();
         }
-        // Ensure CCW order for consistent 1, 2, 3... labeling
         const signedArea = signedPolygonArea(poly);
         const ccwPoly = signedArea < 0 ? [...poly].reverse() : poly;
-        totalArea += Math.abs(signedArea);
+        geoLoops.push(ccwPoly);
         loops.push(ccwPoly);
 
         for (const [px, py] of ccwPoly) {
@@ -293,11 +299,9 @@ export function computeSectionSlice(
           if (py > maxY) maxY = py;
         }
 
-        // Only label sharp corner vertices (skip dense curved cone/sphere rings > 14 pts)
         if (ccwPoly.length <= 14) {
           for (let k = 0; k < ccwPoly.length; k++) {
             const [vx, vy] = ccwPoly[k];
-            // Deduplicate very close vertices
             if (
               k > 0 &&
               Math.hypot(vx - ccwPoly[k - 1][0], vy - ccwPoly[k - 1][1]) < 0.3
@@ -312,17 +316,56 @@ export function computeSectionSlice(
             });
           }
         }
+      }
+    }
 
-        // Triangulate cap mesh
-        const contour = ccwPoly.map((p) => new THREE.Vector2(p[0], p[1]));
-        const tris = THREE.ShapeUtils.triangulateShape(contour, []);
-        for (const [i0, i1, i2] of tris) {
-          const v0 = to3D(ccwPoly[i0][0], ccwPoly[i0][1]);
-          const v1 = to3D(ccwPoly[i1][0], ccwPoly[i1][1]);
-          const v2 = to3D(ccwPoly[i2][0], ccwPoly[i2][1]);
-          capPositions.push(v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z);
-          capNormals.push(n.x, n.y, n.z, n.x, n.y, n.z, n.x, n.y, n.z);
+    // Detect nested loops (holes inside outer contours) via point-in-polygon
+    const pointInPoly = (pt: [number, number], poly: Array<[number, number]>) => {
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i][0], yi = poly[i][1];
+        const xj = poly[j][0], yj = poly[j][1];
+        if (
+          yi > pt[1] !== yj > pt[1] &&
+          pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi + 1e-12) + xi
+        ) {
+          inside = !inside;
         }
+      }
+      return inside;
+    };
+
+    const isHole = geoLoops.map((loop, idx) => {
+      let depth = 0;
+      const testPt = loop[0];
+      for (let j = 0; j < geoLoops.length; j++) {
+        if (j !== idx && pointInPoly(testPt, geoLoops[j])) depth++;
+      }
+      return depth % 2 === 1;
+    });
+
+    for (let i = 0; i < geoLoops.length; i++) {
+      const area = Math.abs(signedPolygonArea(geoLoops[i]));
+      totalArea += isHole[i] ? -area : area;
+
+      if (isHole[i]) continue;
+      const outer = geoLoops[i];
+      const holes: THREE.Vector2[][] = [];
+      for (let j = 0; j < geoLoops.length; j++) {
+        if (isHole[j] && pointInPoly(geoLoops[j][0], outer)) {
+          holes.push([...geoLoops[j]].reverse().map((p) => new THREE.Vector2(p[0], p[1])));
+        }
+      }
+
+      const contour = outer.map((p) => new THREE.Vector2(p[0], p[1]));
+      const flatPts = [...outer, ...holes.flatMap((h) => h.map((v) => [v.x, v.y] as [number, number]))];
+      const tris = THREE.ShapeUtils.triangulateShape(contour, holes);
+      for (const [i0, i1, i2] of tris) {
+        const v0 = to3D(flatPts[i0][0], flatPts[i0][1]);
+        const v1 = to3D(flatPts[i1][0], flatPts[i1][1]);
+        const v2 = to3D(flatPts[i2][0], flatPts[i2][1]);
+        capPositions.push(v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z);
+        capNormals.push(n.x, n.y, n.z, n.x, n.y, n.z, n.x, n.y, n.z);
       }
     }
   }

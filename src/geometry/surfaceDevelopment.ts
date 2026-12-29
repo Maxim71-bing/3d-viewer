@@ -108,17 +108,117 @@ export function computeSurfaceDevelopment(
 
   try {
     // =========================================================================
-    // 1. PARALLEL-LINE METHOD (Cube & Prism)
+    // 1. PARALLEL-LINE METHOD (Cube, Prism, Rectangular Prism, Cylinder)
     // =========================================================================
-    if (solid.kind === 'cube' || solid.kind === 'prism') {
+    if (solid.kind === 'cylinder') {
+      const rBot = Math.max(2, asset.meta.baseRadius);
+      const h = Math.max(2, asset.meta.baseCenterLocal.distanceTo(asset.meta.topCenterLocal));
+      const totalW = 2 * Math.PI * rBot;
+      const M = 64;
+
+      let prevX = 0;
+      let prevLowY = 0;
+      let prevHighY = h;
+      let hasPrev = false;
+
+      for (let k = 0; k <= M; k++) {
+        const ang = (k / M) * Math.PI * 2;
+        const pBot = asset.meta.baseCenterLocal
+          .clone()
+          .add(new THREE.Vector3(Math.cos(ang) * rBot, 0, Math.sin(ang) * rBot));
+        const pTop = asset.meta.topCenterLocal
+          .clone()
+          .add(new THREE.Vector3(Math.cos(ang) * rBot, 0, Math.sin(ang) * rBot));
+        const x = (k / M) * totalW;
+        const kept = computeClipFraction(pBot, pTop, worldMat, sec.origin, sec.normal, sec.enabled);
+
+        if (kept) {
+          const lowY = kept[0] * h;
+          const highY = kept[1] * h;
+          if (hasPrev) {
+            if (sec.enabled && (prevLowY > 1e-3 || lowY > 1e-3)) {
+              pushSeg(cutCurve, bounds, prevX, prevLowY, x, lowY);
+            } else {
+              pushSeg(outerPerimeter, bounds, prevX, prevLowY, x, lowY);
+            }
+            if (sec.enabled && (prevHighY < h - 1e-3 || highY < h - 1e-3)) {
+              pushSeg(cutCurve, bounds, prevX, prevHighY, x, highY);
+            } else {
+              pushSeg(outerPerimeter, bounds, prevX, prevHighY, x, highY);
+            }
+          }
+          if (k === 0 || k === M) {
+            pushSeg(outerPerimeter, bounds, x, lowY, x, highY);
+          } else if (k % 16 === 0) {
+            pushSeg(foldLines, bounds, x, lowY, x, highY);
+          }
+          prevX = x;
+          prevLowY = lowY;
+          prevHighY = highY;
+          hasPrev = true;
+        } else {
+          hasPrev = false;
+        }
+      }
+
+      if (options.includeCaps) {
+        const SEG = 48;
+        const cx = totalW * 0.5;
+        const cy = -rBot;
+        for (let i = 0; i < SEG; i++) {
+          const a1 = (i / SEG) * Math.PI * 2;
+          const a2 = ((i + 1) / SEG) * Math.PI * 2;
+          pushSeg(
+            outerPerimeter,
+            bounds,
+            cx + Math.cos(a1) * rBot,
+            cy + Math.sin(a1) * rBot,
+            cx + Math.cos(a2) * rBot,
+            cy + Math.sin(a2) * rBot
+          );
+        }
+      }
+
+      annotations.push({
+        text: `Parallel-Line Cylinder Development • Stretch-Out = ${totalW.toFixed(1)} mm (π × ${(rBot * 2).toFixed(1)} mm)`,
+        x: totalW * 0.5,
+        y: bounds.minY - 10,
+      });
+
+      return {
+        method: 'parallel_line',
+        solidLabel: solid.label,
+        outerPerimeter,
+        foldLines,
+        cutCurve,
+        labels,
+        annotations,
+        bounds,
+        isApproximate: false,
+      };
+    }
+
+    if (
+      solid.kind === 'cube' ||
+      solid.kind === 'prism' ||
+      solid.kind === 'rectangular_prism'
+    ) {
       const baseVerts = asset.featureVertices.filter((v) => !v.isTop);
       const topVerts = asset.featureVertices.filter((v) => v.isTop);
       const N = baseVerts.length;
 
       if (N >= 3 && topVerts.length === N) {
-        const sideLen = baseVerts[0].localPos.distanceTo(baseVerts[1].localPos);
+        const panelWidths: number[] = [];
+        const panelCumX: number[] = [0];
+        let totalW = 0;
+        for (let i = 0; i < N; i++) {
+          const w = baseVerts[i].localPos.distanceTo(baseVerts[(i + 1) % N].localPos);
+          panelWidths.push(w);
+          totalW += w;
+          panelCumX.push(totalW);
+        }
+        const sideLen = panelWidths[0];
         const height = baseVerts[0].localPos.distanceTo(topVerts[0].localPos);
-        const totalW = N * sideLen;
         const SUB = 12;
 
         let prevX = 0;
@@ -143,7 +243,7 @@ export function computeSurfaceDevelopment(
             frac
           );
 
-          const x = (panel + frac) * sideLen;
+          const x = panelCumX[panel] + frac * panelWidths[panel];
           const kept = computeClipFraction(
             pBot,
             pTop,
@@ -258,6 +358,7 @@ export function computeSurfaceDevelopment(
     if (
       solid.kind === 'pyramid' ||
       solid.kind === 'pyramid_frustum' ||
+      solid.kind === 'rectangular_pyramid' ||
       solid.kind === 'cone' ||
       solid.kind === 'cone_frustum'
     ) {
@@ -341,6 +442,28 @@ export function computeSurfaceDevelopment(
             prevFar = null;
             prevNear = null;
           }
+        }
+
+        // Geodesic Shortest Path (Insect-on-Cone) straight chord in unfolded sector
+        if (solid.kind === 'cone' && solid.params.geodesicPath?.enabled) {
+          const gp = solid.params.geodesicPath;
+          const d1 = L * (1 - THREE.MathUtils.clamp(gp.startHeightFrac, 0, 1));
+          const d2 = L * (1 - THREE.MathUtils.clamp(gp.endHeightFrac, 0, 1));
+          const phi1 = ((gp.startAngleDeg % 360) / 360) * theta - theta * 0.5;
+          const phi2 = ((gp.endAngleDeg % 360) / 360) * theta - theta * 0.5;
+          const x1 = apex2D.x + d1 * Math.sin(phi1);
+          const y1 = apex2D.y - d1 * Math.cos(phi1);
+          const x2 = apex2D.x + d2 * Math.sin(phi2);
+          const y2 = apex2D.y - d2 * Math.cos(phi2);
+          pushSeg(cutCurve, bounds, x1, y1, x2, y2);
+          labels.push({ text: 'P₁', x: x1, y: y1 - 4 });
+          labels.push({ text: 'P₂', x: x2, y: y2 - 4 });
+          const pathLen = Math.hypot(x2 - x1, y2 - y1);
+          annotations.push({
+            text: `Shortest Geodesic Path = ${pathLen.toFixed(1)} mm`,
+            x: 0,
+            y: bounds.minY - 16,
+          });
         }
 
         if (options.includeCaps) {
