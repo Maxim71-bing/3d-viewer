@@ -33,8 +33,16 @@ export function solveConic2D(spec: Conic2DSpec): SolvedConstruction2D {
     maxOrdX = xV + Math.max(70, D * 1.5);
   }
 
-  // Estimate vertical span for directrix & eccentricity line
-  const maxYEst = Math.max(55, e * maxOrdX * 0.95);
+  const maxCurveY =
+    spec.kind === 'ellipse' && xV2 !== null
+      ? (() => {
+          const aAxis = (xV2 - xV) * 0.5;
+          return aAxis * Math.sqrt(Math.max(0.05, 1 - e * e));
+        })()
+      : Math.sqrt(Math.max(100, (e * maxOrdX) ** 2 - (maxOrdX - D) ** 2));
+
+  const directrixTop = Math.max(maxCurveY + 18, e * maxOrdX * 0.72, 45);
+  const directrixBot = Math.max(maxCurveY + 24, 42);
 
   // Step 1: Directrix DD', Axis, Focus F
   const s1 = b.addStep({
@@ -42,13 +50,13 @@ export function solveConic2D(spec: Conic2DSpec): SolvedConstruction2D {
     title: "Draw Directrix DD', Axis, and Focus F",
     instruction: `Draw vertical directrix DD' at x = 0 and horizontal axis through C. Mark focus F on the axis at CF = ${D.toFixed(1)} mm from DD'.`,
   });
-  b.line(s1, 'xy_line', 0, -maxYEst, 0, maxYEst);
-  b.point(s1, 'xy_line', 0, maxYEst, 'D', 2, 1);
-  b.point(s1, 'xy_line', 0, -maxYEst, "D'", 2, -4);
+  b.line(s1, 'xy_line', 0, -directrixBot, 0, directrixTop);
+  b.point(s1, 'xy_line', 0, directrixTop, 'D', 2.2, 1.5);
+  b.point(s1, 'xy_line', 0, -directrixBot, "D'", 2.2, -3.5);
   b.point(s1, 'xy_line', 0, 0, 'C', -4, 2);
   b.line(s1, 'xy_line', -12, 0, maxOrdX + 20, 0);
   b.point(s1, 'final_outline', D, 0, 'F', 1.5, -4.5);
-  b.dimension(s1, 0, -maxYEst * 0.85, D, -maxYEst * 0.85, 0, `D = ${D.toFixed(0)} mm`);
+  b.dimension(s1, 0, 0, D, 0, -(maxCurveY + 14), `D = ${D.toFixed(0)} mm`);
 
   // Step 2: Locate Vertex V
   const s2 = b.addStep({
@@ -98,17 +106,17 @@ export function solveConic2D(spec: Conic2DSpec): SolvedConstruction2D {
   });
   ordXs.forEach((xi, idx) => {
     const yi = e * xi;
-    b.line(s4, 'construction', xi, -yi * 0.9, xi, yi);
-    b.point(s4, 'construction', xi, 0, `${idx + 1}`, -1, -4);
-    b.point(s4, 'construction', xi, yi, `${idx + 1}'`, 1, 1.5);
+    const disc = yi * yi - (xi - D) * (xi - D);
+    const yCurve = disc > 0 ? Math.sqrt(disc) : 0;
+    b.line(s4, 'construction', xi, -(yCurve + 5), xi, yi);
+    b.point(s4, 'construction', xi, 0, `${idx + 1}`, 1.2, -4.2);
+    b.point(s4, 'construction', xi, yi, `${idx + 1}'`, 1.4, 1.8);
   });
   if (xV2 !== null) {
     b.point(s4, 'final_outline', xV2, 0, "V'", 1.5, -4.5);
   }
 
   // Step 5: Compass swings from F
-  const upperPts: Array<[number, number]> = [[xV, 0]];
-  const lowerPts: Array<[number, number]> = [[xV, 0]];
   const s5 = b.addStep({
     phase: 'Compass Arcs',
     title: 'Cut Ordinates with Compass Centered at Focus F',
@@ -125,9 +133,6 @@ export function solveConic2D(spec: Conic2DSpec): SolvedConstruction2D {
     const disc = r * r - dx * dx;
     if (disc > 0) {
       const yCurve = Math.sqrt(disc);
-      upperPts.push([xi, yCurve]);
-      lowerPts.push([xi, -yCurve]);
-
       const angUp = Math.atan2(yCurve, dx);
       const angDn = Math.atan2(-yCurve, dx);
       b.arc(s5, 'compass_arc', D, 0, r, angUp - 0.14, angUp + 0.14, {
@@ -142,19 +147,39 @@ export function solveConic2D(spec: Conic2DSpec): SolvedConstruction2D {
     }
   });
 
-  if (xV2 !== null) {
-    upperPts.push([xV2, 0]);
-    lowerPts.push([xV2, 0]);
-  }
-
-  // Step 6: Join smooth curve
+  // Step 6: Dense 64-point analytical curve
   const s6 = b.addStep({
     phase: 'Final Curve',
     title: `Draw Smooth ${spec.kind.charAt(0).toUpperCase() + spec.kind.slice(1)}`,
     instruction: `Join V → P₁ → P₂ → ...${xV2 !== null ? " → V'" : ''} and the symmetric lower half with a smooth dark French-curve stroke.`,
   });
-  b.polyline(s6, 'final_outline', upperPts, { smooth: true });
-  b.polyline(s6, 'final_outline', lowerPts, { smooth: true });
+  const denseUpper: Array<[number, number]> = [];
+  const denseLower: Array<[number, number]> = [];
+  const SAMPLES = 64;
+
+  if (spec.kind === 'ellipse' && xV2 !== null) {
+    const xc = (xV + xV2) * 0.5;
+    const aSemi = (xV2 - xV) * 0.5;
+    const bSemi = aSemi * Math.sqrt(Math.max(1e-4, 1 - e * e));
+    for (let i = 0; i <= SAMPLES; i++) {
+      const t = Math.PI - (i * Math.PI) / SAMPLES;
+      const x = xc + aSemi * Math.cos(t);
+      const y = bSemi * Math.sin(t);
+      denseUpper.push([x, y]);
+      denseLower.push([x, -y]);
+    }
+  } else {
+    for (let i = 0; i <= SAMPLES; i++) {
+      const frac = (i / SAMPLES) ** 1.65;
+      const x = xV + (maxOrdX - xV) * frac;
+      const disc = Math.max(0, (e * x) ** 2 - (x - D) ** 2);
+      const y = Math.sqrt(disc);
+      denseUpper.push([x, y]);
+      denseLower.push([x, -y]);
+    }
+  }
+  b.polyline(s6, 'final_outline', denseUpper, { smooth: true });
+  b.polyline(s6, 'final_outline', denseLower, { smooth: true });
 
   // Step 7: Tangent & Normal at point P
   const defaultTanX =

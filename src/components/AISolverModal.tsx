@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Sparkles, Upload, X, AlertCircle } from 'lucide-react';
 import { sanitizeAndApplySolution } from '../ai/sanitizeSolution';
 
@@ -12,6 +12,42 @@ const MODEL_OPTIONS = [
 
 const ALLOWED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 
+async function compressImageFile(file: File): Promise<{ dataUrl: string; mimeType: string }> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to decode image'));
+      el.src = objectUrl;
+    });
+
+    const maxDim = 1024;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context unavailable');
+    }
+    ctx.drawImage(img, 0, 0, w, h);
+
+    let dataUrl = canvas.toDataURL('image/webp', 0.8);
+    let outMime = 'image/webp';
+    if (!dataUrl.startsWith('data:image/webp')) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      outMime = 'image/jpeg';
+    }
+    return { dataUrl, mimeType: outMime };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export function AISolverModal({
   isOpen,
   onClose,
@@ -21,33 +57,57 @@ export function AISolverModal({
 }) {
   const [promptText, setPromptText] = useState('');
   const [imageBase64, setImageBase64] = useState<string | null>(null);
-  const [mimeType, setMimeType] = useState<string>('image/png');
+  const [mimeType, setMimeType] = useState<string>('image/webp');
   const [preferredModel, setPreferredModel] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<string[]>([]);
+
+  const processImageFile = useCallback(async (file: File) => {
+    if (!ALLOWED_MIMES.has(file.type)) {
+      setErrorMsg('Please upload a PNG, JPEG, or WebP image.');
+      return;
+    }
+    try {
+      const { dataUrl, mimeType: outMime } = await compressImageFile(file);
+      if (dataUrl.length > 4_000_000) {
+        setErrorMsg('Compressed image still exceeds 4 MB limit.');
+        return;
+      }
+      setMimeType(outMime);
+      setImageBase64(dataUrl);
+      setErrorMsg(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to process image.');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void processImageFile(file);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [isOpen, processImageFile]);
 
   if (!isOpen) return null;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!ALLOWED_MIMES.has(file.type)) {
-      setErrorMsg('Please upload a PNG, JPEG, or WebP image.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = String(reader.result ?? '');
-      if (res.length > 4_000_000) {
-        setErrorMsg('Image exceeds 4 MB limit.');
-        return;
-      }
-      setMimeType(file.type);
-      setImageBase64(res);
-      setErrorMsg(null);
-    };
-    reader.readAsDataURL(file);
+    void processImageFile(file);
   };
 
   const handleSolve = async () => {

@@ -81,7 +81,17 @@ function buildArcPath(
 
 export function DraftingCanvas2D() {
   const construction2D = useSceneStore((s) => s.construction2D);
+  const construction2DSpec = useSceneStore((s) => s.construction2DSpec);
   const stepsPanel = useSceneStore((s) => s.stepsPanel);
+
+  const topicKey =
+    construction2DSpec.topic === 'conic_curve'
+      ? `conic:${construction2DSpec.kind}`
+      : construction2DSpec.topic === 'rolling_curve'
+        ? `rolling:${construction2DSpec.kind}`
+        : construction2DSpec.topic === 'involute'
+          ? `involute:${construction2DSpec.baseKind}`
+          : 'straight_line';
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -112,6 +122,11 @@ export function DraftingCanvas2D() {
     };
   }, [construction2D]);
 
+  const labelScale = Math.max(
+    0.85,
+    Math.min(1.6, Math.max(baseViewBox.w, baseViewBox.h) / 180)
+  );
+
   const viewBoxStr = useMemo(() => {
     const w = baseViewBox.w / zoom;
     const h = baseViewBox.h / zoom;
@@ -120,11 +135,11 @@ export function DraftingCanvas2D() {
     return `${(cx - w / 2).toFixed(2)} ${(cy - h / 2).toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)}`;
   }, [baseViewBox, zoom, pan]);
 
-  // Auto-reset pan/zoom when switching to a new problem/topic
+  // Auto-reset pan/zoom only when switching topics/sub-kinds
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
-  }, [construction2D?.title]);
+  }, [topicKey]);
 
   // Non-passive wheel listener so preventDefault works without browser warnings
   useEffect(() => {
@@ -267,6 +282,7 @@ export function DraftingCanvas2D() {
               prim={prim}
               isCurrent={isCurrent}
               opacity={opacity}
+              labelScale={labelScale}
             />
           );
         })}
@@ -320,10 +336,12 @@ function PrimitiveNode({
   prim,
   isCurrent,
   opacity,
+  labelScale,
 }: {
   prim: DraftingPrimitive2D;
   isCurrent: boolean;
   opacity: number;
+  labelScale: number;
 }) {
   const highlightColor = '#4f46e5';
 
@@ -517,7 +535,10 @@ function PrimitiveNode({
             x={prim.x + dx}
             y={-prim.y - dy}
             fill={color}
-            fontSize="3.6"
+            stroke="#ffffff"
+            strokeWidth={1.2 * labelScale}
+            paintOrder="stroke"
+            fontSize={(3.6 * labelScale).toFixed(2)}
             fontFamily="'IBM Plex Mono', monospace"
             fontWeight={isCurrent ? 700 : 600}
           >
@@ -544,7 +565,10 @@ function PrimitiveNode({
           x={tx}
           y={ty}
           fill={color}
-          fontSize="3.3"
+          stroke="#ffffff"
+          strokeWidth={1.2 * labelScale}
+          paintOrder="stroke"
+          fontSize={(3.3 * labelScale).toFixed(2)}
           fontFamily="'IBM Plex Mono', monospace"
           textAnchor="middle"
           dominantBaseline="middle"
@@ -601,7 +625,10 @@ function PrimitiveNode({
           x={mx}
           y={-my}
           fill={color}
-          fontSize="3.3"
+          stroke="#ffffff"
+          strokeWidth={1.2 * labelScale}
+          paintOrder="stroke"
+          fontSize={(3.3 * labelScale).toFixed(2)}
           fontFamily="'IBM Plex Mono', monospace"
           fontWeight={600}
           textAnchor="middle"

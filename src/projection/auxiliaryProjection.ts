@@ -36,9 +36,10 @@ export function computeAuxiliaryView(
   auxCam.updateMatrixWorld();
 
   const hlr = computeExactPerspectiveHLR(solids, sectionState, auxCam, width, height);
+  const angleCos = Math.abs(n.y) < 0.05 ? Math.abs(n.z) : Math.abs(n.y);
   const planeAngleDeg =
     Math.round(
-      THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(Math.abs(n.y), 0, 1))) *
+      THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(angleCos, 0, 1))) *
         10
     ) / 10;
 

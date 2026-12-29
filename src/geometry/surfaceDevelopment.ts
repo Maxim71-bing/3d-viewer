@@ -108,6 +108,83 @@ export function computeSurfaceDevelopment(
 
   try {
     // =========================================================================
+    // 1A. PARALLEL-LINE METHOD (Cylinder: stretch-out = 2 * PI * rBot)
+    // =========================================================================
+    if (solid.kind === 'cylinder') {
+      const rBot = Math.max(2, solid.params.baseRadius ?? 28);
+      const height = Math.max(2, solid.params.height ?? 70);
+      const totalW = 2 * Math.PI * rBot;
+      const SEGS = 48;
+
+      let prevX = 0;
+      let prevLowY = 0;
+      let prevHighY = height;
+      let hasPrev = false;
+
+      for (let k = 0; k <= SEGS; k++) {
+        const theta = (k * 2 * Math.PI) / SEGS;
+        const pBot = asset.meta.baseCenterLocal
+          .clone()
+          .add(new THREE.Vector3(rBot * Math.cos(theta), 0, rBot * Math.sin(theta)));
+        const pTop = asset.meta.topCenterLocal
+          .clone()
+          .add(new THREE.Vector3(rBot * Math.cos(theta), 0, rBot * Math.sin(theta)));
+        const x = (k / SEGS) * totalW;
+        const interval = computeClipFraction(
+          pBot,
+          pTop,
+          worldMat,
+          sec.origin,
+          sec.normal,
+          sec.enabled
+        );
+
+        if (interval) {
+          const [t0, t1] = interval;
+          const lowY = t0 * height;
+          const highY = t1 * height;
+          if (hasPrev) {
+            pushSeg(outerPerimeter, bounds, prevX, prevLowY, x, lowY);
+            if (sec.enabled && (t1 < 0.999 || prevHighY < height - 1e-3)) {
+              pushSeg(cutCurve, bounds, prevX, prevHighY, x, highY);
+            } else {
+              pushSeg(outerPerimeter, bounds, prevX, prevHighY, x, highY);
+            }
+          }
+          if (k === 0 || k === SEGS) {
+            pushSeg(outerPerimeter, bounds, x, lowY, x, highY);
+          } else if (k % 4 === 0) {
+            pushSeg(foldLines, bounds, x, lowY, x, highY);
+          }
+          prevX = x;
+          prevLowY = lowY;
+          prevHighY = highY;
+          hasPrev = true;
+        } else {
+          hasPrev = false;
+        }
+      }
+
+      annotations.push({
+        text: `Parallel-Line Development • Stretch-Out = 2πr = ${totalW.toFixed(1)} mm`,
+        x: totalW * 0.5,
+        y: bounds.minY - 10,
+      });
+
+      return {
+        method: 'parallel_line',
+        solidLabel: solid.label,
+        outerPerimeter,
+        foldLines,
+        cutCurve,
+        labels,
+        annotations,
+        bounds,
+        isApproximate: false,
+      };
+    }
+
+    // =========================================================================
     // 1. PARALLEL-LINE METHOD (Cube & Prism)
     // =========================================================================
     if (solid.kind === 'cube' || solid.kind === 'prism') {

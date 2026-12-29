@@ -78,6 +78,7 @@ export function sanitizeAndApplySolution(raw: unknown): SanitizeResult {
     model: sol.model ?? 'AI Solver',
     archetype: sol.archetype,
     problemSummary: sol.problemSummary,
+    steps: sol.steps ?? undefined,
   });
 
   if (ARCHETYPES_2D.has(sol.archetype)) {
@@ -105,6 +106,7 @@ export function sanitizeAndApplySolution(raw: unknown): SanitizeResult {
 
   // 3D Archetype routing
   let entities: SolidEntity[] = [];
+  let uniformScale = 1;
   if (sol.solids && sol.solids.length > 0) {
     // Compute uniform scale factor if any exam dimension exceeds viewport limits (140 mm)
     let maxDim = 0;
@@ -118,7 +120,7 @@ export function sanitizeAndApplySolution(raw: unknown): SanitizeResult {
         (s.topRadius ?? 0) * 2
       );
     }
-    const uniformScale = maxDim > 140 ? 140 / maxDim : 1;
+    uniformScale = maxDim > 140 ? 140 / maxDim : 1;
     const scaleOpt = (v?: number) =>
       v !== undefined ? Math.round(v * uniformScale * 10) / 10 : undefined;
 
@@ -171,7 +173,7 @@ export function sanitizeAndApplySolution(raw: unknown): SanitizeResult {
     nextSectionPlane = {
       enabled: sol.sectionPlane.enabled,
       axis: sol.sectionPlane.axis,
-      positionMm: sol.sectionPlane.positionMm,
+      positionMm: Math.round(sol.sectionPlane.positionMm * uniformScale * 10) / 10,
       tiltDeg: sol.sectionPlane.tiltDeg,
       flip: false,
     };
@@ -179,21 +181,33 @@ export function sanitizeAndApplySolution(raw: unknown): SanitizeResult {
   }
 
   if (sol.constraints && entities.length > 0) {
+    const scaledConstraints = {
+      ...sol.constraints,
+      apexHeightAboveHPMm:
+        sol.constraints.apexHeightAboveHPMm != null
+          ? Math.round(sol.constraints.apexHeightAboveHPMm * uniformScale * 10) / 10
+          : sol.constraints.apexHeightAboveHPMm,
+      baseElevationHPMm:
+        sol.constraints.baseElevationHPMm != null
+          ? Math.round(sol.constraints.baseElevationHPMm * uniformScale * 10) / 10
+          : sol.constraints.baseElevationHPMm,
+      axisCutRatio: sol.axisCutRatio ?? undefined,
+    };
     const solvedStages = solveSolidProjectionStages(
       entities[0],
-      {
-        ...sol.constraints,
-        axisCutRatio: sol.axisCutRatio ?? undefined,
-      },
+      scaledConstraints,
       nextSectionPlane ?? store.sectionPlane
     );
+    const finalStageIndex = Math.max(0, solvedStages.stages.length - 1);
+    const finalStage = solvedStages.stages[finalStageIndex];
     useSceneStore.setState({
       solids: [solvedStages.finalSolid, ...entities.slice(1)],
+      ...(finalStage?.sectionPlane ? { sectionPlane: { ...finalStage.sectionPlane } } : {}),
       stepper: {
         ...store.stepper,
         enabled: true,
         stages: solvedStages.stages,
-        activeStageIndex: 0,
+        activeStageIndex: finalStageIndex,
       },
     });
   }

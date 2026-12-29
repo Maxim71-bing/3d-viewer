@@ -154,7 +154,8 @@ export function SolidSceneObject({
       const worldPts = computeCurvedSilhouetteSegments(
         asset.meta,
         groupRef.current.matrixWorld,
-        resolvedDir
+        resolvedDir,
+        camPos
       );
       // Transform worldPts back into local group space so children of groupRef align cleanly
       const inv = groupRef.current.matrixWorld.clone().invert();
@@ -204,11 +205,20 @@ export function SolidSceneObject({
     registerEdgeToggle,
   ]);
 
-  const rotationRad: [number, number, number] = [
-    THREE.MathUtils.degToRad(solid.transform.rotationDeg[0]),
-    THREE.MathUtils.degToRad(solid.transform.rotationDeg[1]),
-    THREE.MathUtils.degToRad(solid.transform.rotationDeg[2]),
-  ];
+  const rotationEuler = useMemo(
+    () =>
+      new THREE.Euler(
+        THREE.MathUtils.degToRad(solid.transform.rotationDeg[0]),
+        THREE.MathUtils.degToRad(solid.transform.rotationDeg[1]),
+        THREE.MathUtils.degToRad(solid.transform.rotationDeg[2]),
+        'YXZ'
+      ),
+    [
+      solid.transform.rotationDeg[0],
+      solid.transform.rotationDeg[1],
+      solid.transform.rotationDeg[2],
+    ]
+  );
 
   return (
     <group
@@ -216,7 +226,7 @@ export function SolidSceneObject({
       name={`solid-group-${solid.id}`}
       visible={solid.visible}
       position={solid.transform.position}
-      rotation={rotationRad}
+      rotation={rotationEuler}
       userData={{ solidId: solid.id }}
     >
       <mesh

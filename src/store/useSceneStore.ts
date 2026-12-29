@@ -192,6 +192,16 @@ function defaultSolidForKind(
         visible: true,
       };
       break;
+    case 'cylinder':
+      base = {
+        id,
+        label: `Cylinder ${count}`,
+        kind,
+        params: { baseRadius: 24, height: 65 },
+        transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
+        visible: true,
+      };
+      break;
     case 'sphere':
       base = {
         id,
@@ -376,6 +386,7 @@ export const useSceneStore = create<SceneStoreState>()(
                   }
                 : s
             ),
+            ...(stage.sectionPlane ? { sectionPlane: { ...stage.sectionPlane } } : {}),
             selectedSolidId: stage.solidId,
           };
         }),
@@ -687,13 +698,68 @@ export const useSceneStore = create<SceneStoreState>()(
 
       importSceneJSON: (json) => {
         try {
-          const parsed = JSON.parse(json) as Partial<SceneSnapshot>;
+          const parsed = JSON.parse(json) as Partial<SceneSnapshot> & {
+            workspaceMode?: WorkspaceMode;
+            construction2D?: SolvedConstruction2D | null;
+            construction2DSpec?: Construction2DSpec;
+          };
+
+          if (parsed.workspaceMode === '2d' && parsed.construction2D) {
+            set((state) => ({
+              workspaceMode: '2d',
+              construction2D: parsed.construction2D ?? null,
+              construction2DSpec: parsed.construction2DSpec ?? state.construction2DSpec,
+              stepsPanel: {
+                ...state.stepsPanel,
+                isOpen: true,
+                activeStepIndex: 1,
+                showAllSteps: true,
+                isPlaying: false,
+              },
+            }));
+            return { ok: true };
+          }
+
           if (!Array.isArray(parsed.solids) || !parsed.viewer) {
             return { ok: false, error: 'Invalid scene JSON: missing solids or viewer.' };
           }
+
+          const VALID_KINDS = new Set<SolidKind>([
+            'cube',
+            'prism',
+            'pyramid',
+            'pyramid_frustum',
+            'cone',
+            'cone_frustum',
+            'cylinder',
+            'sphere',
+          ]);
+
+          const safeSolids: SolidEntity[] = parsed.solids
+            .filter((s): s is SolidEntity => Boolean(s && typeof s === 'object'))
+            .map((s, idx) => ({
+              id: typeof s.id === 'string' && s.id ? s.id : `imported-solid-${idx + 1}`,
+              label: typeof s.label === 'string' && s.label ? s.label : `Solid ${idx + 1}`,
+              kind: VALID_KINDS.has(s.kind) ? s.kind : 'prism',
+              params: s.params && typeof s.params === 'object' ? s.params : {},
+              transform: {
+                position:
+                  Array.isArray(s.transform?.position) && s.transform.position.length === 3
+                    ? s.transform.position
+                    : [0, 0, 55],
+                rotationDeg:
+                  Array.isArray(s.transform?.rotationDeg) && s.transform.rotationDeg.length === 3
+                    ? s.transform.rotationDeg
+                    : [0, 0, 0],
+                pivotMode: s.transform?.pivotMode ?? 'base_center',
+              },
+              visible: s.visible ?? true,
+            }));
+
           const current = get();
           set({
-            solids: parsed.solids,
+            workspaceMode: parsed.workspaceMode ?? '3d',
+            solids: safeSolids,
             viewer: { ...current.viewer, ...parsed.viewer },
             sectionPlane: parsed.sectionPlane
               ? { ...current.sectionPlane, ...parsed.sectionPlane }
@@ -707,7 +773,7 @@ export const useSceneStore = create<SceneStoreState>()(
             stepper: parsed.stepper
               ? { ...DEFAULT_STEPPER_STATE, ...parsed.stepper }
               : DEFAULT_STEPPER_STATE,
-            selectedSolidId: parsed.solids[0]?.id ?? null,
+            selectedSolidId: safeSolids[0]?.id ?? null,
             activePresetId: null,
           });
           return { ok: true };
@@ -721,14 +787,22 @@ export const useSceneStore = create<SceneStoreState>()(
 
       exportSceneJSON: () => {
         const s = get();
-        const snap: SceneSnapshot = {
-          solids: s.solids,
-          viewer: s.viewer,
-          sectionPlane: s.sectionPlane,
-          drafting: s.drafting,
-          isometric: s.isometric,
-          stepper: s.stepper,
-        };
+        const snap =
+          s.workspaceMode === '2d'
+            ? {
+                workspaceMode: s.workspaceMode,
+                construction2DSpec: s.construction2DSpec,
+                construction2D: s.construction2D,
+              }
+            : {
+                workspaceMode: s.workspaceMode,
+                solids: s.solids,
+                viewer: s.viewer,
+                sectionPlane: s.sectionPlane,
+                drafting: s.drafting,
+                isometric: s.isometric,
+                stepper: s.stepper,
+              };
         return JSON.stringify(snap, null, 2);
       },
     }),

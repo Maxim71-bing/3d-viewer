@@ -30,10 +30,12 @@ export function solveInvolute2D(spec: Involute2DSpec): SolvedConstruction2D {
       const px = r * Math.cos(phi);
       const py = r * Math.sin(phi);
       b.line(s1, 'construction', 0, 0, px, py);
-      b.point(s1, 'construction', px, py, `${k === 0 ? 'P₀' : k}`, 1, 1);
+      const ldx = k === 0 ? -6.5 : 3.2 * Math.cos(phi);
+      const ldy = k === 0 ? -4.2 : 3.2 * Math.sin(phi);
+      b.point(s1, 'construction', px, py, k === 0 ? 'P₀' : `${k}`, ldx, ldy);
     }
 
-    // Step 2: Unwound String Length L
+    // Step 2: Unwound String Length L + tick marks
     const s2 = b.addStep({
       phase: 'String Length',
       title: `Draw Tangent Line of Length L = ${L.toFixed(1)} mm`,
@@ -41,7 +43,14 @@ export function solveInvolute2D(spec: Involute2DSpec): SolvedConstruction2D {
       formulaNote: `L = π·d·(θ/360°) = ${L.toFixed(1)} mm`,
     });
     b.line(s2, 'true_length', 0, -r, L, -r);
-    b.dimension(s2, 0, -r - 8, L, -r - 8, 0, `L = ${L.toFixed(1)} mm`);
+    for (let k = 1; k <= numDiv; k++) {
+      const xk = (L * k) / numDiv;
+      b.line(s2, 'construction', xk, -r - 1.5, xk, -r + 1.5);
+      if (k % 2 === 0 || k === 1 || k === numDiv) {
+        b.point(s2, 'construction', xk, -r, `${k}'`, -1.2, 2.5);
+      }
+    }
+    b.dimension(s2, 0, -r, L, -r, -10, `L = ${L.toFixed(1)} mm`);
 
     // Step 3: Draw Tangents at each division point
     const s3 = b.addStep({
@@ -50,31 +59,37 @@ export function solveInvolute2D(spec: Involute2DSpec): SolvedConstruction2D {
       instruction: `At each circle division point k, draw a tangent in the unwinding direction of length k × (${(L / numDiv).toFixed(1)} mm) to locate curve points P₁, P₂, ..., P_${numDiv}.`,
     });
 
-    const curvePts: Array<[number, number]> = [[0, -r]];
     for (let k = 1; k <= numDiv; k++) {
       const t = (unwindRad * k) / numDiv;
       const phi = startPhi - t;
       const bx = r * Math.cos(phi);
       const by = r * Math.sin(phi);
-      // Tangent unit vector in unwinding direction (clockwise unwind -> +90° from radius)
       const tx = -Math.sin(phi);
       const ty = Math.cos(phi);
       const segLen = r * t;
       const px = bx + segLen * tx;
       const py = by + segLen * ty;
-      curvePts.push([px, py]);
 
       b.line(s3, 'construction', bx, by, px, py);
-      b.point(s3, 'final_outline', px, py, `P${k}`, 1.2, 1.5);
+      b.point(s3, 'final_outline', px, py, `P${k}`, 2.4 * tx, 2.4 * ty);
     }
 
-    // Step 4: Smooth Involute Curve
+    // Step 4: Dense 72-point analytical involute spiral
     const s4 = b.addStep({
       phase: 'Final Curve',
       title: 'Join Smooth Circle Involute',
       instruction: `Join P₀ → P₁ → ... → P_${numDiv} with a smooth dark French-curve stroke.`,
     });
-    b.polyline(s4, 'final_outline', curvePts, { smooth: true });
+    const denseInv: Array<[number, number]> = [];
+    for (let i = 0; i <= 72; i++) {
+      const t = (unwindRad * i) / 72;
+      const phi = startPhi - t;
+      denseInv.push([
+        r * (Math.cos(phi) - t * Math.sin(phi)),
+        r * (Math.sin(phi) + t * Math.cos(phi)),
+      ]);
+    }
+    b.polyline(s4, 'final_outline', denseInv, { smooth: false });
 
     // Step 5: Tangent & Normal at P
     const tanDeg = spec.tangentAtAngleDeg ?? Math.min(240, unwindDeg * 0.65);
@@ -101,7 +116,10 @@ export function solveInvolute2D(spec: Involute2DSpec): SolvedConstruction2D {
     });
     b.point(s5, 'tangent_normal', px, py, 'P', 1.5, 2);
     b.line(s5, 'projector', 0, 0, px, py);
-    b.arc(s5, 'compass_arc', mx, my, opR, angO, angP, { ccw: true, showCenterMark: true });
+    b.arc(s5, 'compass_arc', mx, my, opR, angO, angP, {
+      ccw: true,
+      showCenterMark: true,
+    });
     b.point(s5, 'tangent_normal', bx, by, 'T', -3.5, 1.5);
 
     const nx = px - bx;
@@ -112,7 +130,14 @@ export function solveInvolute2D(spec: Involute2DSpec): SolvedConstruction2D {
     b.line(s5, 'tangent_normal', bx, by, px + ux * 16, py + uy * 16);
     const tanX = -uy;
     const tanY = ux;
-    b.line(s5, 'tangent_normal', px - tanX * 22, py - tanY * 22, px + tanX * 22, py + tanY * 22);
+    b.line(
+      s5,
+      'tangent_normal',
+      px - tanX * 22,
+      py - tanY * 22,
+      px + tanX * 22,
+      py + tanY * 22
+    );
 
     b.addResult('Base Shape', `Circle Ø${d.toFixed(1)} mm`, true);
     b.addResult('Unwind Angle', `${unwindDeg.toFixed(1)}°`, true);
@@ -162,8 +187,7 @@ export function solveInvolute2D(spec: Involute2DSpec): SolvedConstruction2D {
     b.point(s1, 'xy_line', vx, vy, `${idx + 1}`, 1.2, 1.5);
   });
 
-  // Unwind clockwise: start at vertex 0, unwinding edge (N-1)->0 first, then 0->1, etc.
-  // Actually let's unwind around vertices 1, 2, ..., k
+  // Unwind continuously around vertices 1, 2, ..., N
   let remaining = totalString;
   let stepIdx = 0;
   let lastArcInfo: { cx: number; cy: number; r: number; midAng: number } | null = null;
@@ -172,47 +196,45 @@ export function solveInvolute2D(spec: Involute2DSpec): SolvedConstruction2D {
     stepIdx += 1;
     const pivotIdx = stepIdx % N;
     const prevIdx = (pivotIdx - 1 + N) % N;
+    const nextIdx = (pivotIdx + 1) % N;
     const [cx, cy] = vertices[pivotIdx];
     const [pxPrev, pyPrev] = vertices[prevIdx];
-
-    // Direction of incoming edge (prev -> pivot)
-    const dirInX = cx - pxPrev;
-    const dirInY = cy - pyPrev;
-    const startAng = Math.atan2(dirInY, dirInX);
-
-    // Next edge direction (pivot -> next)
-    const nextIdx = (pivotIdx + 1) % N;
     const [nx, ny] = vertices[nextIdx];
-    const dirOutX = nx - cx;
-    const dirOutY = ny - cy;
-    const endAng = Math.atan2(dirOutY, dirOutX);
+
+    // Backward vector from pivot to previous vertex (Arc 1 starts at V0, distance a from V1)
+    const startAng = Math.atan2(pyPrev - cy, pxPrev - cx);
+    // Backward extension of outgoing edge (next -> pivot)
+    const backOutX = cx - nx;
+    const backOutY = cy - ny;
+    const endAng = Math.atan2(backOutY, backOutX);
 
     const arcRadius = Math.min(totalString, stepIdx * a);
+    const fullSweep = (endAng - startAng + Math.PI * 2) % (Math.PI * 2);
+    const clampedSweep = remaining < a ? fullSweep * (remaining / a) : fullSweep;
+    const finalEndAng = startAng + clampedSweep;
+
     const stepStep = b.addStep({
       phase: `Arc ${stepIdx}`,
       title: `Swing Arc ${stepIdx} Centered at Vertex ${pivotIdx + 1} (R = ${arcRadius.toFixed(1)} mm)`,
-      instruction: `With center at vertex ${pivotIdx + 1} and radius R = ${stepIdx} × ${a.toFixed(1)} = ${arcRadius.toFixed(1)} mm, swing an arc through ${(360 / N).toFixed(1)}° to meet the next extended edge.`,
+      instruction: `With center at vertex ${pivotIdx + 1} and radius R = ${stepIdx} × ${a.toFixed(1)} = ${arcRadius.toFixed(1)} mm, swing an arc through ${((clampedSweep * 180) / Math.PI).toFixed(1)}° to meet the next extended edge.`,
       compassHint: { centerLabel: `V${pivotIdx + 1}`, radiusMm: arcRadius },
     });
 
-    // Extend the outgoing edge
+    const outLen = Math.hypot(backOutX, backOutY) || 1;
     b.line(
       stepStep,
       'construction',
       cx,
       cy,
-      cx + (dirOutX / a) * (arcRadius + 8),
-      cy + (dirOutY / a) * (arcRadius + 8)
+      cx + (backOutX / outLen) * (arcRadius + 6),
+      cy + (backOutY / outLen) * (arcRadius + 6)
     );
-    b.arc(stepStep, 'final_outline', cx, cy, arcRadius, startAng, endAng, {
+    b.arc(stepStep, 'final_outline', cx, cy, arcRadius, startAng, finalEndAng, {
       ccw: true,
       showCenterMark: true,
     });
 
-    let sweep = endAng - startAng;
-    if (sweep < 0) sweep += Math.PI * 2;
-    lastArcInfo = { cx, cy, r: arcRadius, midAng: startAng + sweep * 0.5 };
-
+    lastArcInfo = { cx, cy, r: arcRadius, midAng: startAng + clampedSweep * 0.5 };
     remaining -= a;
   }
 

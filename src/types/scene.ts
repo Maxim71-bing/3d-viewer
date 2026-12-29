@@ -5,6 +5,7 @@ export type SolidKind =
   | 'pyramid_frustum'
   | 'cone'
   | 'cone_frustum'
+  | 'cylinder'
   | 'sphere';
 
 export type PivotMode = 'base_center' | 'centroid' | 'base_edge' | 'base_corner';
@@ -132,5 +133,6 @@ export interface AiSolveMeta {
   model?: string;
   archetype?: string;
   problemSummary?: string;
+  steps?: Array<{ title: string; instruction: string }>;
 }
 

@@ -191,7 +191,11 @@ function buildConeOrFrustum(solid: SolidEntity): BuiltSolidAsset {
   const segs = 72;
   const rBot = Math.max(2, solid.params.baseRadius ?? 28);
   const rTop =
-    solid.kind === 'cone' ? 0 : Math.max(0.5, solid.params.topRadius ?? rBot * 0.45);
+    solid.kind === 'cone'
+      ? 0
+      : solid.kind === 'cylinder'
+        ? rBot
+        : Math.max(0.5, solid.params.topRadius ?? rBot * 0.45);
   const h = Math.max(2, solid.params.height ?? 70);
 
   const pivotOffset = getPivotOffset(solid.transform.pivotMode, h, rBot, rTop, rBot);
@@ -393,9 +397,13 @@ export function buildSolidAsset(solid: SolidEntity): BuiltSolidAsset {
       return buildPolygonalSolid(solid);
     case 'cone':
     case 'cone_frustum':
+    case 'cylinder':
       return buildConeOrFrustum(solid);
     case 'sphere':
       return buildSphere(solid);
+    default:
+      // Never return undefined on malformed/legacy JSON imports
+      return buildPolygonalSolid({ ...solid, kind: 'cube' });
   }
 }
 

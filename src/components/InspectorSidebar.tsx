@@ -45,45 +45,12 @@ const SOLID_LIBRARY: Array<{
   { id: 'pyramid_frustum', kind: 'pyramid_frustum', label: 'Pyramid Frustum', short: 'Pyr. Frustum' },
   { id: 'cone', kind: 'cone', label: 'Right Cone', short: 'Cone' },
   { id: 'cone_frustum', kind: 'cone_frustum', label: 'Cone Frustum', short: 'Cone Frust.' },
+  { id: 'cylinder', kind: 'cylinder', label: 'Right Cylinder', short: 'Cylinder' },
   { id: 'sphere', kind: 'sphere', label: 'Sphere', short: 'Sphere' },
 ];
 
 export function InspectorSidebar() {
   const [tab, setTab] = useState<InspectorTab>('solids');
-
-  const solids = useSceneStore((s) => s.solids);
-  const selectedSolidId = useSceneStore((s) => s.selectedSolidId);
-  const viewer = useSceneStore((s) => s.viewer);
-  const sectionPlane = useSceneStore((s) => s.sectionPlane);
-  const drafting = useSceneStore((s) => s.drafting);
-  const stepper = useSceneStore((s) => s.stepper);
-  const transformTarget = useSceneStore((s) => s.transformTarget);
-  const gizmoMode = useSceneStore((s) => s.gizmoMode);
-
-  const addSolid = useSceneStore((s) => s.addSolid);
-  const duplicateSolid = useSceneStore((s) => s.duplicateSolid);
-  const removeSolid = useSceneStore((s) => s.removeSolid);
-  const selectSolid = useSceneStore((s) => s.selectSolid);
-  const toggleSolidVisible = useSceneStore((s) => s.toggleSolidVisible);
-  const updateSolidLabel = useSceneStore((s) => s.updateSolidLabel);
-  const updateSolidParams = useSceneStore((s) => s.updateSolidParams);
-  const updateSolidTransform = useSceneStore((s) => s.updateSolidTransform);
-  const updateViewer = useSceneStore((s) => s.updateViewer);
-  const updateSectionPlane = useSceneStore((s) => s.updateSectionPlane);
-  const updateDrafting = useSceneStore((s) => s.updateDrafting);
-  const setTransformTarget = useSceneStore((s) => s.setTransformTarget);
-  const setGizmoMode = useSceneStore((s) => s.setGizmoMode);
-  const setStepperEnabled = useSceneStore((s) => s.setStepperEnabled);
-  const setActiveStageIndex = useSceneStore((s) => s.setActiveStageIndex);
-  const addProjectionStage = useSceneStore((s) => s.addProjectionStage);
-  const removeProjectionStage = useSceneStore((s) => s.removeProjectionStage);
-  const toggleShowAllStagesIn2D = useSceneStore((s) => s.toggleShowAllStagesIn2D);
-  const toggleAnimateTransition = useSceneStore((s) => s.toggleAnimateTransition);
-  const buildDefault3StageForSelected = useSceneStore(
-    (s) => s.buildDefault3StageForSelected
-  );
-
-  const selectedSolid = solids.find((s) => s.id === selectedSolidId) ?? null;
 
   return (
     <aside className="w-[312px] shrink-0 h-full bg-white border-r border-slate-200 flex flex-col z-30">
@@ -116,11 +83,31 @@ export function InspectorSidebar() {
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
-        {/* =============================================================== */}
-        {/* TAB 1: SOLIDS & PARAMETRIC DIMENSIONS                           */}
-        {/* =============================================================== */}
-        {tab === 'solids' && (
-          <>
+        {tab === 'solids' && <SolidsTab />}
+        {tab === 'viewer' && <ViewerTab />}
+        {tab === 'section' && <SectionTab />}
+        {tab === 'stages' && <StagesTab />}
+      </div>
+    </aside>
+  );
+}
+
+function SolidsTab() {
+  const solids = useSceneStore((s) => s.solids);
+  const selectedSolidId = useSceneStore((s) => s.selectedSolidId);
+  const addSolid = useSceneStore((s) => s.addSolid);
+  const duplicateSolid = useSceneStore((s) => s.duplicateSolid);
+  const removeSolid = useSceneStore((s) => s.removeSolid);
+  const selectSolid = useSceneStore((s) => s.selectSolid);
+  const toggleSolidVisible = useSceneStore((s) => s.toggleSolidVisible);
+  const updateSolidLabel = useSceneStore((s) => s.updateSolidLabel);
+  const updateSolidParams = useSceneStore((s) => s.updateSolidParams);
+  const updateSolidTransform = useSceneStore((s) => s.updateSolidTransform);
+
+  const selectedSolid = solids.find((s) => s.id === selectedSolidId) ?? null;
+
+  return (
+    <>
             {/* Add Solid Library */}
             <section>
               <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
@@ -307,9 +294,10 @@ export function InspectorSidebar() {
                     </div>
                   )}
 
-                  {/* Cone / Cone Frustum / Sphere parameters */}
+                  {/* Cone / Cone Frustum / Cylinder / Sphere parameters */}
                   {(selectedSolid.kind === 'cone' ||
                     selectedSolid.kind === 'cone_frustum' ||
+                    selectedSolid.kind === 'cylinder' ||
                     selectedSolid.kind === 'sphere') && (
                     <div className="space-y-2.5">
                       <ParamSlider
@@ -490,12 +478,20 @@ export function InspectorSidebar() {
               </>
             )}
           </>
-        )}
+  );
+}
 
-        {/* =============================================================== */}
-        {/* TAB 2: VIRTUAL PSEUDO-VIEWER (STATION POINT)                    */}
-        {/* =============================================================== */}
-        {tab === 'viewer' && (
+function ViewerTab() {
+  const viewer = useSceneStore((s) => s.viewer);
+  const drafting = useSceneStore((s) => s.drafting);
+  const transformTarget = useSceneStore((s) => s.transformTarget);
+  const gizmoMode = useSceneStore((s) => s.gizmoMode);
+  const updateViewer = useSceneStore((s) => s.updateViewer);
+  const updateDrafting = useSceneStore((s) => s.updateDrafting);
+  const setTransformTarget = useSceneStore((s) => s.setTransformTarget);
+  const setGizmoMode = useSceneStore((s) => s.setGizmoMode);
+
+  return (
           <div className="space-y-4">
             <div className="rounded-lg bg-sky-50/70 border border-sky-200 p-2.5 text-[11px] text-sky-900 leading-relaxed">
               Move or rotate the Station Point (SP) with the 3D mouse gizmo (G / R),
@@ -731,12 +727,16 @@ export function InspectorSidebar() {
               </label>
             </div>
           </div>
-        )}
+  );
+}
 
-        {/* =============================================================== */}
-        {/* TAB 3: SECTION CUTTING PLANE & WORKSPACE                        */}
-        {/* =============================================================== */}
-        {tab === 'section' && (
+function SectionTab() {
+  const sectionPlane = useSceneStore((s) => s.sectionPlane);
+  const drafting = useSceneStore((s) => s.drafting);
+  const updateSectionPlane = useSceneStore((s) => s.updateSectionPlane);
+  const updateDrafting = useSceneStore((s) => s.updateDrafting);
+
+  return (
           <div className="space-y-4">
             <label className="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
               <div>
@@ -763,19 +763,20 @@ export function InspectorSidebar() {
                   <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
                     Plane Orientation
                   </div>
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="grid grid-cols-4 gap-1">
                     {(
                       [
                         ['horizontal', '∥ HP'],
                         ['vertical_vp', '∥ VP'],
-                        ['inclined', 'Inclined'],
+                        ['inclined', '∠ HP'],
+                        ['inclined_vp', '∠ VP'],
                       ] as const
                     ).map(([ax, lbl]) => (
                       <button
                         key={ax}
                         type="button"
                         onClick={() => updateSectionPlane({ axis: ax })}
-                        className={`py-1.5 px-2 rounded-md border text-[11px] font-medium ${
+                        className={`py-1.5 px-1.5 rounded-md border text-[11px] font-medium ${
                           sectionPlane.axis === ax
                             ? 'bg-rose-600 text-white border-rose-600'
                             : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -789,7 +790,8 @@ export function InspectorSidebar() {
 
                 <ParamSlider
                   label={
-                    sectionPlane.axis === 'vertical_vp'
+                    sectionPlane.axis === 'vertical_vp' ||
+                    sectionPlane.axis === 'inclined_vp'
                       ? 'Dist from VP (Z)'
                       : 'Cut Height (Y)'
                   }
@@ -801,7 +803,8 @@ export function InspectorSidebar() {
                   onChange={(positionMm) => updateSectionPlane({ positionMm })}
                 />
 
-                {sectionPlane.axis === 'inclined' && (
+                {(sectionPlane.axis === 'inclined' ||
+                  sectionPlane.axis === 'inclined_vp') && (
                   <ParamSlider
                     label="Plane Tilt Angle"
                     value={sectionPlane.tiltDeg}
@@ -863,12 +866,22 @@ export function InspectorSidebar() {
               </label>
             </div>
           </div>
-        )}
+  );
+}
 
-        {/* =============================================================== */}
-        {/* TAB 4: MULTI-STAGE PROJECTION STEPPER                           */}
-        {/* =============================================================== */}
-        {tab === 'stages' && (
+function StagesTab() {
+  const stepper = useSceneStore((s) => s.stepper);
+  const setStepperEnabled = useSceneStore((s) => s.setStepperEnabled);
+  const setActiveStageIndex = useSceneStore((s) => s.setActiveStageIndex);
+  const addProjectionStage = useSceneStore((s) => s.addProjectionStage);
+  const removeProjectionStage = useSceneStore((s) => s.removeProjectionStage);
+  const toggleShowAllStagesIn2D = useSceneStore((s) => s.toggleShowAllStagesIn2D);
+  const toggleAnimateTransition = useSceneStore((s) => s.toggleAnimateTransition);
+  const buildDefault3StageForSelected = useSceneStore(
+    (s) => s.buildDefault3StageForSelected
+  );
+
+  return (
           <div className="space-y-4">
             <label className="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
               <div>
@@ -991,9 +1004,6 @@ export function InspectorSidebar() {
               )}
             </div>
           </div>
-        )}
-      </div>
-    </aside>
   );
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -104,12 +104,20 @@ export function StepsGuidePanel() {
     }
   }, [clampedActiveStep, stepsPanel.isOpen, stepsPanel.showAllSteps]);
 
+  // Clamp activeStepIndex to 1 if totalSteps shrinks below current activeStepIndex
+  useEffect(() => {
+    if (totalSteps > 0 && stepsPanel.activeStepIndex > totalSteps) {
+      updateStepsPanel({ activeStepIndex: 1, isPlaying: false });
+    }
+  }, [totalSteps, stepsPanel.activeStepIndex, updateStepsPanel]);
+
   // Auto-play timer (1.5s / step)
   useEffect(() => {
     if (!stepsPanel.isPlaying || totalSteps === 0) return;
     const timer = window.setInterval(() => {
       const curr = useSceneStore.getState().stepsPanel;
-      const nextIdx = curr.activeStepIndex + 1;
+      const cur = Math.min(totalSteps, curr.activeStepIndex);
+      const nextIdx = cur + 1;
       if (nextIdx > totalSteps) {
         updateStepsPanel({ isPlaying: false });
       } else {
@@ -133,27 +141,38 @@ export function StepsGuidePanel() {
     setActiveStageIndex,
   ]);
 
-  const handleSelectStep = (stepNumber: number) => {
-    const clamped = Math.max(1, Math.min(totalSteps, stepNumber));
-    updateStepsPanel({
-      activeStepIndex: clamped,
-      showAllSteps: false,
-      isPlaying: false,
-    });
-    const step = activeData.steps[clamped - 1];
-    if (workspaceMode === '3d' && step) {
-      if (step.linked3DStageIndex !== undefined) {
-        setActiveStageIndex(step.linked3DStageIndex);
-      }
-      if (step.linked3DAction && step.linked3DAction !== 'none') {
-        if (step.linked3DAction === 'open_isometric') {
-          updateIsometric({ visible: true });
-        } else {
-          trigger3DAction(step.linked3DAction);
+  const handleSelectStep = useCallback(
+    (stepNumber: number) => {
+      const clamped = Math.max(1, Math.min(totalSteps, stepNumber));
+      updateStepsPanel({
+        activeStepIndex: clamped,
+        showAllSteps: false,
+        isPlaying: false,
+      });
+      const step = activeData.steps[clamped - 1];
+      if (workspaceMode === '3d' && step) {
+        if (step.linked3DStageIndex !== undefined) {
+          setActiveStageIndex(step.linked3DStageIndex);
+        }
+        if (step.linked3DAction && step.linked3DAction !== 'none') {
+          if (step.linked3DAction === 'open_isometric') {
+            updateIsometric({ visible: true });
+          } else {
+            trigger3DAction(step.linked3DAction);
+          }
         }
       }
-    }
-  };
+    },
+    [
+      totalSteps,
+      updateStepsPanel,
+      activeData.steps,
+      workspaceMode,
+      setActiveStageIndex,
+      updateIsometric,
+      trigger3DAction,
+    ]
+  );
 
   // Keyboard shortcuts: [ / ] or Alt+Left / Alt+Right
   useEffect(() => {
@@ -177,7 +196,7 @@ export function StepsGuidePanel() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [totalSteps, clampedActiveStep, handleSelectStep]);
 
   // Clamp floating window on resize
   useEffect(() => {

@@ -61,6 +61,12 @@ export interface SectionPlaneBasis {
  */
 export function getSectionPlaneBasis(planeNormal: THREE.Vector3): SectionPlaneBasis {
   const n = planeNormal.clone().normalize();
+  if (Math.abs(n.y) < 0.05) {
+    // Cutting plane perpendicular to HP (vertical_vp or inclined_vp) -> v = (0, 1, 0) upward
+    const v = new THREE.Vector3(0, 1, 0);
+    const u = new THREE.Vector3().crossVectors(v, n).normalize();
+    return { u, v, n };
+  }
   if (Math.abs(n.z) < 0.05) {
     // Cutting plane is perpendicular to VP -> v = (0, 0, 1), u = v x n
     const v = new THREE.Vector3(0, 0, 1);

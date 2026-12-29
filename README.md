@@ -1,32 +1,36 @@
-# React + TypeScript + Vite
+# OrthoSight 3D & 2D Engineering Drawing Studio
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Interactive **First-Angle Engineering Graphics** studio combining a real-time **3D WebGL Solid & Projection Workspace** with a **2D SVG CAD Construction Engine**, driven by a unified collapsible, dockable, and draggable **Steps Guide Drawer** and an optional **AI Textbook Problem Solver**.
 
-Currently, two official plugins are available:
+## Key Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+### 3D Solids & Orthographic Projection Workspace
+- **Parametric 3D Solids**: Cube, Polygonal Prism, Pyramid, Pyramid Frustum, Right Cone, Cone Frustum, Right Cylinder, and Sphere.
+- **Exact BVH Hidden-Line Removal (HLR)**: Dual First-Angle Front View (FV) and Top View (TV), Isometric View, True Shape of Section, and Virtual Pseudo-Viewer (Station Point / Cone FOV / Omnidirectional).
+- **Multi-Stage Projection Stepper**: Animated 3-stage inclination problems (Simple Position → Inclination to HP → Inclination to VP → Section Cut & True Shape).
+- **Cutting Planes & Surface Development**: Horizontal (`∥ HP`), Vertical (`∥ VP`), Inclined to HP (`∠ HP`), and Inclined to VP (`∠ VP`) section planes, plus Parallel-Line and Radial-Line unfolding modals with SVG/PDF export.
 
-## React Compiler
+### 2D Constructions Workspace (SVG CAD)
+- **Conic Sections** (`conicsSolver.ts`): Focus–Directrix construction for Parabola ($e = 1$), Ellipse ($e < 1$), and Hyperbola ($e > 1$) with Tangent & Normal.
+- **Rolling Curves** (`rollingCurvesSolver.ts`): Cycloid, Epicycloid, and Hypocycloid (including the $r = R/2$ diameter case) with Instantaneous Contact Normal & Tangent.
+- **Involutes** (`involutesSolver.ts`): Circle involute and regular $N$-gon (Triangle, Square, Pentagon, Hexagon) involutes with Tangent & Normal.
+- **Projections of Straight Lines** (`straightLineSolver.ts`): Constraint-propagation solver for forward rotating-line, reverse arc-intersection, midpoint symmetry, $\theta + \phi = 90^\circ$ profile plane, and HT/VT traces.
+- **ISO 128 Line Hierarchy & Export**: Vector `.svg` and A4 `.pdf` export via `jsPDF`.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+### AI Textbook Problem Solver (`/api/solve-question`)
+- Accepts textbook problem text (no image required) and/or optional compressed PNG/JPEG/WebP photos (including `Ctrl+V` paste).
+- Routes automatically between Gemini (`gemini-3.8-flash`, `gemini-3.5-flash-lite`) and OpenRouter free vision/JSON models with strict Zod validation and deterministic geometry hydration.
 
-## Expanding the Oxlint configuration
+## Development
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+### Build & Lint
+
+```bash
+npm run build   # tsc -b && vite build
+npm run lint    # oxlint
+```

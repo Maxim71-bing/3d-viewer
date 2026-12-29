@@ -74,6 +74,7 @@ export const SolidSpecSchema = z.object({
     'pyramid_frustum',
     'cone',
     'cone_frustum',
+    'cylinder',
     'sphere',
   ]),
   label: z.string().optional(),

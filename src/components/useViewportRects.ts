@@ -9,14 +9,17 @@ export interface CachedViewportRects {
   pip: DOMRect | null;
 }
 
-export function useViewportRects(refs: {
-  canvasElRef: React.RefObject<HTMLCanvasElement | null>;
-  perspRef: React.RefObject<HTMLDivElement | null>;
-  isoRef: React.RefObject<HTMLDivElement | null>;
-  frontRef: React.RefObject<HTMLDivElement | null>;
-  topRef: React.RefObject<HTMLDivElement | null>;
-  pipRef: React.RefObject<HTMLDivElement | null>;
-}) {
+export function useViewportRects(
+  refs: {
+    canvasElRef: React.RefObject<HTMLCanvasElement | null>;
+    perspRef: React.RefObject<HTMLDivElement | null>;
+    isoRef: React.RefObject<HTMLDivElement | null>;
+    frontRef: React.RefObject<HTMLDivElement | null>;
+    topRef: React.RefObject<HTMLDivElement | null>;
+    pipRef: React.RefObject<HTMLDivElement | null>;
+  },
+  layoutDeps: unknown[] = []
+) {
   const rectsRef = useRef<CachedViewportRects>({
     canvas: null,
     persp: null,
@@ -39,6 +42,7 @@ export function useViewportRects(refs: {
 
   useEffect(() => {
     measureRects();
+    const rafId = requestAnimationFrame(measureRects);
     const ro = new ResizeObserver(() => measureRects());
     const els = [
       refs.canvasElRef.current,
@@ -53,10 +57,12 @@ export function useViewportRects(refs: {
     }
     window.addEventListener('resize', measureRects);
     return () => {
+      cancelAnimationFrame(rafId);
       ro.disconnect();
       window.removeEventListener('resize', measureRects);
     };
-  }, [measureRects, refs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [measureRects, refs, ...layoutDeps]);
 
   return { rectsRef, measureRects };
 }

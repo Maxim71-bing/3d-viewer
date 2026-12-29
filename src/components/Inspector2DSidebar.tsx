@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { CircleDot, Compass, Minus, Spline } from 'lucide-react';
 import { solve2DDispatch } from '../geometry2d/solve2DDispatch';
 import { useSceneStore } from '../store/useSceneStore';
@@ -636,6 +636,16 @@ function NumField({
   step?: number;
   onChange: (v: number) => void;
 }) {
+  const [draft, setDraft] = useState<string | null>(null);
+
+  const commitDraft = (raw: string) => {
+    const n = parseFloat(raw);
+    if (Number.isFinite(n)) {
+      onChange(Math.max(min, Math.min(max, n)));
+    }
+    setDraft(null);
+  };
+
   return (
     <div>
       <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
@@ -643,13 +653,18 @@ function NumField({
       </label>
       <input
         type="number"
-        value={value}
+        value={draft ?? value}
         min={min}
         max={max}
         step={step}
-        onChange={(e) => {
-          const n = parseFloat(e.target.value);
-          if (Number.isFinite(n)) onChange(Math.max(min, Math.min(max, n)));
+        onFocus={() => setDraft(String(value))}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={(e) => commitDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            commitDraft((e.target as HTMLInputElement).value);
+            (e.target as HTMLInputElement).blur();
+          }
         }}
         className="w-full px-2 py-1 rounded border border-slate-200 text-[11.5px] font-mono-num text-slate-900 focus:outline-none focus:border-indigo-500"
       />

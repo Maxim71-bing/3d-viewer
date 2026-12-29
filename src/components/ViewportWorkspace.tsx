@@ -13,7 +13,6 @@ import {
   type DualHLRResult,
   type PerspectiveHLRResult,
 } from '../projection/hlrProjection';
-import { VIEWER_MAX_DIST } from '../shaders/visibilityShader';
 import { useSceneStore } from '../store/useSceneStore';
 import type { IsometricDirection, PerspViewMode } from '../types/scene';
 import {
@@ -228,7 +227,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     };
   }, [stepper.enabled, stepper.animateTransition, stepper.activeStageIndex, stepper.stages]);
 
-  // Offscreen render targets & dirty-flagged Pass 1 depth pass
+  const workspaceMode = useSceneStore((s) => s.workspaceMode);
   const { pass1, depthDirtyRef, runPass1Depth } = usePass1Depth({
     solids,
     viewer,
@@ -251,7 +250,11 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     }),
     [refs.perspRef, refs.isoRef, refs.frontRef, refs.topRef, refs.pipRef]
   );
-  const { rectsRef } = useViewportRects(rectRefsObj);
+  const layoutDeps = useMemo(
+    () => [isometric.visible, drafting.showTrueViewerPiP, workspaceMode],
+    [isometric.visible, drafting.showTrueViewerPiP, workspaceMode]
+  );
+  const { rectsRef } = useViewportRects(rectRefsObj, layoutDeps);
 
   const scratch = useMemo(
     () => ({
@@ -641,7 +644,6 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       pass1.pipCam.fov = viewer.mode === 'cone_fov' ? viewer.fovDeg : 60;
       pass1.pipCam.aspect = pipRect.width / pipRect.height;
       pass1.pipCam.near = 1.0;
-      pass1.pipCam.far = VIEWER_MAX_DIST;
       pass1.pipCam.position.copy(vPos);
       pass1.pipCam.up.set(0, 1, 0);
       pass1.pipCam.lookAt(vTarget);
@@ -1370,11 +1372,25 @@ export function ViewportWorkspace() {
   // Isometric pan/zoom mouse handlers
   const isoDragRef = useRef<{ lastX: number; lastY: number } | null>(null);
 
-  const handleIsoWheel = useCallback((e: React.WheelEvent) => {
-    e.preventDefault();
-    const factor = e.deltaY > 0 ? 0.92 : 1.08;
-    setIsoZoom((z) => THREE.MathUtils.clamp(z * factor, 0.35, 4.0));
-  }, []);
+  const requested3DAction = useSceneStore((s) => s.requested3DAction);
+  useEffect(() => {
+    if (requested3DAction?.action === 'open_true_shape') {
+      updateIsometric({ visible: true });
+      setBottomLeftTab('true_shape');
+    }
+  }, [requested3DAction, updateIsometric]);
+
+  useEffect(() => {
+    const el = isoRef.current;
+    if (!el || !isometric.visible || bottomLeftTab !== 'isometric') return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY > 0 ? 0.92 : 1.08;
+      setIsoZoom((z) => THREE.MathUtils.clamp(z * factor, 0.35, 4.0));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [isometric.visible, bottomLeftTab]);
 
   const handleIsoPointerDown = useCallback((e: React.PointerEvent) => {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -1406,15 +1422,23 @@ export function ViewportWorkspace() {
     lastY: number;
   } | null>(null);
 
-  const handle2DWheel = useCallback(
-    (e: React.WheelEvent) => {
+  useEffect(() => {
+    const fEl = frontRef.current;
+    const tEl = topRef.current;
+    const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const factor = e.deltaY > 0 ? 0.92 : 1.08;
-      const nextZoom = THREE.MathUtils.clamp(orthoZoom * factor, 0.35, 4.0);
+      const currentZoom = useSceneStore.getState().orthoZoom;
+      const nextZoom = THREE.MathUtils.clamp(currentZoom * factor, 0.35, 4.0);
       setOrthoCameraView({ orthoZoom: nextZoom });
-    },
-    [orthoZoom, setOrthoCameraView]
-  );
+    };
+    fEl?.addEventListener('wheel', onWheel, { passive: false });
+    tEl?.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      fEl?.removeEventListener('wheel', onWheel);
+      tEl?.removeEventListener('wheel', onWheel);
+    };
+  }, [setOrthoCameraView]);
 
   const handle2DPointerDown = useCallback(
     (view: 'front' | 'top', e: React.PointerEvent) => {
@@ -1796,7 +1820,7 @@ export function ViewportWorkspace() {
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
                 onWheel={(e) => e.stopPropagation()}
-                className="pointer-events-auto absolute top-12 left-2.5 flex items-center gap-1 rounded-lg bg-white/95 backdrop-blur px-2 py-1 shadow-md border border-indigo-200 z-25"
+                className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-white/95 backdrop-blur px-2 py-1 shadow-md border border-indigo-200 z-25"
               >
                 <button
                   type="button"
@@ -1876,7 +1900,6 @@ export function ViewportWorkspace() {
           {isometric.visible && (
             <div
               ref={isoRef}
-              onWheel={bottomLeftTab === 'isometric' ? handleIsoWheel : undefined}
               onPointerDown={bottomLeftTab === 'isometric' ? handleIsoPointerDown : undefined}
               onPointerMove={bottomLeftTab === 'isometric' ? handleIsoPointerMove : undefined}
               onPointerUp={bottomLeftTab === 'isometric' ? handleIsoPointerUp : undefined}
@@ -2127,7 +2150,6 @@ export function ViewportWorkspace() {
           {/* Front View (Elevation — VP) */}
           <div
             ref={frontRef}
-            onWheel={handle2DWheel}
             onPointerDown={(e) => handle2DPointerDown('front', e)}
             onPointerMove={handle2DPointerMove}
             onPointerUp={handle2DPointerUp}
@@ -2178,7 +2200,6 @@ export function ViewportWorkspace() {
           {/* Top View (Plan — HP) */}
           <div
             ref={topRef}
-            onWheel={handle2DWheel}
             onPointerDown={(e) => handle2DPointerDown('top', e)}
             onPointerMove={handle2DPointerMove}
             onPointerUp={handle2DPointerUp}

@@ -26,18 +26,25 @@ export function solveRollingCurve2D(
       instruction: `Draw the generating circle of radius r = ${r.toFixed(1)} mm centered at C₀(0, ${r.toFixed(1)}), resting on the horizontal base line at P₀. Divide the circle into 12 equal 30° sectors.`,
     });
     b.circle(s1, 'construction', cx0, cy0, r);
-    b.point(s1, 'construction', cx0, cy0, 'C₀', -4, 1.5);
+    b.point(s1, 'construction', cx0, cy0, 'C₀', -5, 1.5);
 
     const startPhi = startTop ? Math.PI / 2 : -Math.PI / 2;
     for (let k = 0; k < 12; k++) {
-      // Rolling clockwise to the right: bottom point moves up-left first
       const phi = startPhi - (k * 2 * Math.PI) / 12;
       const px = cx0 + r * Math.cos(phi);
       const py = cy0 + r * Math.sin(phi);
       b.line(s1, 'construction', cx0, cy0, px, py);
-      if (k > 0) {
-        b.point(s1, 'construction', px, py, `${k}`, -1.5, 1.5);
-      }
+      const outX = 4.2 * Math.cos(phi);
+      const outY = 4.2 * Math.sin(phi);
+      b.point(
+        s1,
+        k === 0 ? 'final_outline' : 'construction',
+        px,
+        py,
+        k === 0 ? 'P₀' : `${k}`,
+        outX,
+        outY
+      );
     }
 
     // Step 2: Base line & Center Locus
@@ -49,7 +56,7 @@ export function solveRollingCurve2D(
     });
     b.line(s2, 'xy_line', -r - 8, 0, baseLen + 12, 0);
     b.line(s2, 'locus', 0, cy0, baseLen, cy0);
-    b.dimension(s2, 0, -10, baseLen, -10, 0, `πd = ${baseLen.toFixed(1)} mm`);
+    b.dimension(s2, 0, 0, baseLen, 0, -11, `πd = ${baseLen.toFixed(1)} mm`);
 
     // Step 3: Divide Center Locus & draw horizontal loci
     const s3 = b.addStep({
@@ -57,11 +64,9 @@ export function solveRollingCurve2D(
       title: `Divide Center Locus into ${numDiv} Parts & Draw Horizontal Loci`,
       instruction: `Divide the center locus into ${numDiv} equal parts C₁, C₂, ..., C_${numDiv}. Project horizontal locus lines through each circle division point.`,
     });
-    const centers: Array<[number, number]> = [];
     for (let k = 1; k <= numDiv; k++) {
       const cxk = (baseLen * k) / numDiv;
-      centers.push([cxk, cy0]);
-      b.point(s3, 'locus', cxk, cy0, `C${k}`, -1.5, 2);
+      b.point(s3, 'locus', cxk, cy0, `C${k}`, -2.2, -4.6);
     }
     for (let k = 1; k < 12; k++) {
       const phi = startPhi - (k * 2 * Math.PI) / 12;
@@ -70,9 +75,6 @@ export function solveRollingCurve2D(
     }
 
     // Step 4: Compass arcs of radius r from C_k
-    const curvePts: Array<[number, number]> = [
-      [cx0 + r * Math.cos(startPhi), cy0 + r * Math.sin(startPhi)],
-    ];
     const s4 = b.addStep({
       phase: 'Compass Arcs',
       title: 'Swing Compass Arcs of Radius r from Each Center Cₖ',
@@ -86,26 +88,38 @@ export function solveRollingCurve2D(
       const phi = startPhi - t;
       const px = cxk + r * Math.cos(phi);
       const py = cy0 + r * Math.sin(phi);
-      curvePts.push([px, py]);
       const ang = Math.atan2(py - cy0, px - cxk);
-      b.arc(s4, 'compass_arc', cxk, cy0, r, ang - 0.2, ang + 0.2, {
+      b.arc(s4, 'compass_arc', cxk, cy0, r, ang - 0.18, ang + 0.18, {
         ccw: true,
-        showCenterMark: k === 3,
+        showCenterMark: false,
       });
-      b.point(s4, 'final_outline', px, py, `P${k}`, 1.2, 1.5);
+      const ldx = 4.0 * Math.cos(ang) + (k === numDiv ? 2.5 : 0);
+      const ldy = 4.0 * Math.sin(ang) + (Math.abs(py - cy0) < 3 ? 3.5 : 0);
+      b.point(s4, 'final_outline', px, py, `P${k}`, ldx, ldy);
     }
 
-    // Step 5: Smooth Cycloid curve
+    // Step 5: 72-point exact cycloid polyline (sharp cusps at P0 and P12)
     const s5 = b.addStep({
       phase: 'Final Curve',
       title: 'Join Smooth Cycloid Curve',
       instruction: `Join P₀ → P₁ → ... → P_${numDiv} with a smooth dark French-curve stroke.`,
     });
-    b.polyline(s5, 'final_outline', curvePts, { smooth: true });
+    const denseCycloid: Array<[number, number]> = [];
+    for (let i = 0; i <= 72; i++) {
+      const t = (i / 72) * rev * 2 * Math.PI;
+      denseCycloid.push([
+        r * t + r * Math.cos(startPhi - t),
+        cy0 + r * Math.sin(startPhi - t),
+      ]);
+    }
+    b.polyline(s5, 'final_outline', denseCycloid, { smooth: false });
 
     // Step 6: Tangent & Normal at M
     const tanDeg = spec.tangentAtAngleDeg ?? 135;
-    const tM = Math.max(0.25, Math.min(rev * 2 * Math.PI - 0.2, (tanDeg * Math.PI) / 180));
+    const tM = Math.max(
+      0.25,
+      Math.min(rev * 2 * Math.PI - 0.2, (tanDeg * Math.PI) / 180)
+    );
     const cxM = r * tM;
     const phiM = startPhi - tM;
     const mx = cxM + r * Math.cos(phiM);
@@ -117,8 +131,12 @@ export function solveRollingCurve2D(
       instruction: `Locate M on the curve. With center M and radius r = ${r.toFixed(1)} mm, cut the center locus at C_M(${cxM.toFixed(1)}, ${cy0.toFixed(1)}). Project C_M vertically to the base line at N(${cxM.toFixed(1)}, 0). Draw Normal NM and Tangent ⊥ NM.`,
       formulaNote: 'N is the instantaneous center of rotation ⇒ NM is the exact Normal',
     });
-    b.point(s6, 'tangent_normal', mx, my, 'M', 1.5, 2);
-    b.arc(s6, 'compass_arc', mx, my, r, -0.25, 0.25, { ccw: true });
+    b.point(s6, 'tangent_normal', mx, my, 'M', 1.5, 2.5);
+    const angMtoCM = Math.atan2(cy0 - my, cxM - mx);
+    b.arc(s6, 'compass_arc', mx, my, r, angMtoCM - 0.25, angMtoCM + 0.25, {
+      ccw: true,
+      showCenterMark: true,
+    });
     b.point(s6, 'tangent_normal', cxM, cy0, 'C_M', 1.5, 2);
     b.line(s6, 'projector', cxM, cy0, cxM, 0);
     b.point(s6, 'tangent_normal', cxM, 0, 'N', 1.5, -4);
@@ -147,16 +165,17 @@ export function solveRollingCurve2D(
   const isEpi = spec.kind === 'epicycloid';
   const D = Math.max(d + 20, Math.min(360, spec.directingDiameterMm || 150));
   const R = D / 2;
-  const thetaDeg = ((r / R) * 360) * rev;
+  const thetaDeg = (r / R) * 360 * rev;
   const thetaRad = (thetaDeg * Math.PI) / 180;
   const centerRadius = isEpi ? R + r : R - r;
   const isStraightLineDegenerate = !isEpi && Math.abs(2 * r - R) < 0.5;
 
   if (isStraightLineDegenerate) {
-    b.addWarning('Special case: r = R/2 produces a straight-line hypocycloid (diameter of directing circle).');
+    b.addWarning(
+      'Special case: r = R/2 produces a straight-line hypocycloid (diameter of directing circle).'
+    );
   }
 
-  // Place directing circle center O at (0, 0), sector centered vertically around +Y (90°)
   const startAngle = Math.PI / 2 + thetaRad / 2;
   const endAngle = Math.PI / 2 - thetaRad / 2;
 
@@ -169,9 +188,32 @@ export function solveRollingCurve2D(
   });
   b.point(s1, 'xy_line', 0, 0, 'O', -4, -3);
   b.arc(s1, 'xy_line', 0, 0, R, endAngle, startAngle, { ccw: true });
-  b.line(s1, 'projector', 0, 0, (centerRadius + r + 8) * Math.cos(startAngle), (centerRadius + r + 8) * Math.sin(startAngle));
-  b.line(s1, 'projector', 0, 0, (centerRadius + r + 8) * Math.cos(endAngle), (centerRadius + r + 8) * Math.sin(endAngle));
-  b.angleArc(s1, 'dimension', 0, 0, R * 0.35, endAngle, startAngle, `θ=${thetaDeg.toFixed(1)}°`);
+  b.line(
+    s1,
+    'projector',
+    0,
+    0,
+    (centerRadius + r + 8) * Math.cos(startAngle),
+    (centerRadius + r + 8) * Math.sin(startAngle)
+  );
+  b.line(
+    s1,
+    'projector',
+    0,
+    0,
+    (centerRadius + r + 8) * Math.cos(endAngle),
+    (centerRadius + r + 8) * Math.sin(endAngle)
+  );
+  b.angleArc(
+    s1,
+    'dimension',
+    0,
+    0,
+    R * 0.35,
+    endAngle,
+    startAngle,
+    `θ=${thetaDeg.toFixed(1)}°`
+  );
 
   // Step 2: Generating Circle at startAngle & Center Locus Arc
   const cx0 = centerRadius * Math.cos(startAngle);
@@ -182,23 +224,31 @@ export function solveRollingCurve2D(
     instruction: `Draw generating circle of radius r = ${r.toFixed(1)} mm at C₀, tangent to the directing arc${isEpi ? ' externally' : ' internally'}. Draw the center locus arc at radius ${isEpi ? 'R + r' : 'R − r'} = ${centerRadius.toFixed(1)} mm.`,
   });
   b.circle(s2, 'construction', cx0, cy0, r);
-  b.point(s2, 'construction', cx0, cy0, 'C₀', -4, 2);
+  b.point(s2, 'construction', cx0, cy0, 'C₀', -5, 2);
   b.arc(s2, 'locus', 0, 0, centerRadius, endAngle, startAngle, { ccw: true });
 
-  // Divide generating circle into 12 parts
+  // Divide generating circle into 12 parts with labels P0 and 1..11
   const contactAngle0 = isEpi ? startAngle + Math.PI : startAngle;
   const divRadii: number[] = [];
   for (let k = 0; k < 12; k++) {
-    // Rolling clockwise from startAngle toward endAngle
     const dirSign = isEpi ? -1 : 1;
     const phi = contactAngle0 + dirSign * ((k * 2 * Math.PI) / 12);
     const px = cx0 + r * Math.cos(phi);
     const py = cy0 + r * Math.sin(phi);
     b.line(s2, 'construction', cx0, cy0, px, py);
+    b.point(
+      s2,
+      k === 0 ? 'final_outline' : 'construction',
+      px,
+      py,
+      k === 0 ? 'P₀' : `${k}`,
+      3.8 * Math.cos(phi),
+      3.8 * Math.sin(phi)
+    );
     divRadii.push(Math.hypot(px, py));
   }
 
-  // Step 3: Concentric Locus Arcs & Center Divisions
+  // Step 3: Concentric Locus Arcs (unique k = 1..6) & Center Divisions
   const s3 = b.addStep({
     phase: 'Concentric Loci',
     title: `Divide Center Locus into ${numDiv} Centers & Draw Concentric Arcs`,
@@ -206,16 +256,23 @@ export function solveRollingCurve2D(
   });
   for (let k = 1; k <= numDiv; k++) {
     const a = startAngle - (thetaRad * k) / numDiv;
-    b.point(s3, 'locus', centerRadius * Math.cos(a), centerRadius * Math.sin(a), `C${k}`, 1, 1.5);
+    b.point(
+      s3,
+      'locus',
+      centerRadius * Math.cos(a),
+      centerRadius * Math.sin(a),
+      `C${k}`,
+      1.5,
+      -4.2
+    );
   }
-  for (let k = 1; k < 12; k++) {
-    b.arc(s3, 'projector', 0, 0, divRadii[k], endAngle - 0.05, startAngle + 0.05, { ccw: true });
+  for (let k = 1; k <= 6; k++) {
+    b.arc(s3, 'projector', 0, 0, divRadii[k], endAngle - 0.04, startAngle + 0.04, {
+      ccw: true,
+    });
   }
 
   // Step 4: Compass arcs of radius r from C_k
-  const curvePts: Array<[number, number]> = [
-    [R * Math.cos(startAngle), R * Math.sin(startAngle)],
-  ];
   const s4 = b.addStep({
     phase: 'Compass Arcs',
     title: 'Swing Compass Arcs of Radius r from Each Center Cₖ',
@@ -232,25 +289,46 @@ export function solveRollingCurve2D(
     const phi = isEpi ? psi + Math.PI - spin : psi + spin;
     const px = cxk + r * Math.cos(phi);
     const py = cyk + r * Math.sin(phi);
-    curvePts.push([px, py]);
     const ang = Math.atan2(py - cyk, px - cxk);
     b.arc(s4, 'compass_arc', cxk, cyk, r, ang - 0.18, ang + 0.18, {
       ccw: true,
-      showCenterMark: k === 3,
+      showCenterMark: false,
     });
-    b.point(s4, 'final_outline', px, py, `P${k}`, 1.2, 1.5);
+    b.point(
+      s4,
+      'final_outline',
+      px,
+      py,
+      `P${k}`,
+      3.8 * Math.cos(ang),
+      3.8 * Math.sin(ang)
+    );
   }
 
-  // Step 5: Smooth curve
+  // Step 5: Dense 72-point analytical curve
   const s5 = b.addStep({
     phase: 'Final Curve',
     title: `Draw Smooth ${isEpi ? 'Epicycloid' : 'Hypocycloid'}`,
     instruction: `Join P₀ → P₁ → ... → P_${numDiv} with a smooth dark curve.`,
   });
-  b.polyline(s5, 'final_outline', curvePts, { smooth: !isStraightLineDegenerate });
+  const denseEpi: Array<[number, number]> = [];
+  for (let i = 0; i <= 72; i++) {
+    const frac = i / 72;
+    const psi = startAngle - thetaRad * frac;
+    const spin = frac * rev * 2 * Math.PI;
+    const phi = isEpi ? psi + Math.PI - spin : psi + spin;
+    denseEpi.push([
+      centerRadius * Math.cos(psi) + r * Math.cos(phi),
+      centerRadius * Math.sin(psi) + r * Math.sin(phi),
+    ]);
+  }
+  b.polyline(s5, 'final_outline', denseEpi, { smooth: false });
 
   // Step 6: Instantaneous Contact Normal & Tangent at M
-  const mFrac = 0.42;
+  const mFrac =
+    spec.tangentAtAngleDeg != null
+      ? Math.max(0.12, Math.min(0.88, spec.tangentAtAngleDeg / (360 * rev)))
+      : 0.42;
   const psiM = startAngle - thetaRad * mFrac;
   const cxM = centerRadius * Math.cos(psiM);
   const cyM = centerRadius * Math.sin(psiM);
@@ -267,7 +345,12 @@ export function solveRollingCurve2D(
     instruction: `With center M and radius r = ${r.toFixed(1)} mm, cut the center locus at C_M. Draw radial line OC_M to intersect the directing arc at instantaneous contact point N. Draw Normal NM and Tangent ⊥ NM.`,
     formulaNote: 'Instantaneous center N lies on the radial line O–C_M',
   });
-  b.point(s6, 'tangent_normal', mx, my, 'M', 1.5, 2);
+  b.point(s6, 'tangent_normal', mx, my, 'M', 1.8, 2.2);
+  const angEpiCM = Math.atan2(cyM - my, cxM - mx);
+  b.arc(s6, 'compass_arc', mx, my, r, angEpiCM - 0.25, angEpiCM + 0.25, {
+    ccw: true,
+    showCenterMark: true,
+  });
   b.point(s6, 'tangent_normal', cxM, cyM, 'C_M', 1.5, 2);
   b.line(s6, 'projector', 0, 0, cxM, cyM);
   b.point(s6, 'tangent_normal', nxContact, nyContact, 'N', 1.5, -3.5);

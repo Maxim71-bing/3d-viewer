@@ -7,14 +7,14 @@ import type {
 
 const LAYER_STYLES: Record<
   CadLayer2D,
-  { stroke: string; width: number; dasharray?: string }
+  { stroke: string; width: number; dasharray?: string; pdfDash?: number[] }
 > = {
   xy_line: { stroke: '#0f172a', width: 0.75 },
   final_outline: { stroke: '#111827', width: 0.7 },
   true_length: { stroke: '#0284c7', width: 0.5 },
-  locus: { stroke: '#6366f1', width: 0.3, dasharray: '4 1.5 1 1.5' },
-  projector: { stroke: '#94a3b8', width: 0.25, dasharray: '1.6 1.6' },
-  compass_arc: { stroke: '#0ea5e9', width: 0.3, dasharray: '2.4 1.6' },
+  locus: { stroke: '#6366f1', width: 0.3, dasharray: '4 1.5 1 1.5', pdfDash: [3.5, 1.4, 0.8, 1.4] },
+  projector: { stroke: '#94a3b8', width: 0.25, dasharray: '1.6 1.6', pdfDash: [1.4, 1.4] },
+  compass_arc: { stroke: '#0ea5e9', width: 0.3, dasharray: '2.4 1.6', pdfDash: [2.0, 1.4] },
   construction: { stroke: '#94a3b8', width: 0.25 },
   tangent_normal: { stroke: '#dc2626', width: 0.55 },
   dimension: { stroke: '#475569', width: 0.25 },
@@ -22,6 +22,77 @@ const LAYER_STYLES: Record<
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function catmullRomToSvgPath(pts: Array<[number, number]>, closed?: boolean): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0][0].toFixed(2)} ${(-pts[0][1]).toFixed(2)}`;
+  if (pts.length === 2) {
+    return `M ${pts[0][0].toFixed(2)} ${(-pts[0][1]).toFixed(2)} L ${pts[1][0].toFixed(2)} ${(-pts[1][1]).toFixed(2)}`;
+  }
+
+  const mapped = pts.map(([x, y]) => [x, -y] as [number, number]);
+  const n = mapped.length;
+  let d = `M ${mapped[0][0].toFixed(2)} ${mapped[0][1].toFixed(2)}`;
+  const segCount = closed ? n : n - 1;
+
+  for (let i = 0; i < segCount; i++) {
+    const p0 = closed ? mapped[(i - 1 + n) % n] : mapped[Math.max(0, i - 1)];
+    const p1 = mapped[i];
+    const p2 = closed ? mapped[(i + 1) % n] : mapped[i + 1];
+    const p3 = closed ? mapped[(i + 2) % n] : mapped[Math.min(n - 1, i + 2)];
+
+    const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const cp1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const cp2y = p2[1] - (p3[1] - p1[1]) / 6;
+
+    d += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${p2[0].toFixed(2)} ${p2[1].toFixed(2)}`;
+  }
+
+  if (closed) d += ' Z';
+  return d;
+}
+
+function sampleCatmullRom(
+  pts: Array<[number, number]>,
+  closed?: boolean,
+  subdivisions = 6
+): Array<[number, number]> {
+  if (pts.length <= 2) return pts;
+  const n = pts.length;
+  const out: Array<[number, number]> = [];
+  const segCount = closed ? n : n - 1;
+
+  for (let i = 0; i < segCount; i++) {
+    const p0 = closed ? pts[(i - 1 + n) % n] : pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = closed ? pts[(i + 1) % n] : pts[i + 1];
+    const p3 = closed ? pts[(i + 2) % n] : pts[Math.min(n - 1, i + 2)];
+
+    const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const cp1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const cp2y = p2[1] - (p3[1] - p1[1]) / 6;
+
+    for (let s = 0; s < subdivisions; s++) {
+      const t = s / subdivisions;
+      const mt = 1 - t;
+      const x =
+        mt * mt * mt * p1[0] +
+        3 * mt * mt * t * cp1x +
+        3 * mt * t * t * cp2x +
+        t * t * t * p2[0];
+      const y =
+        mt * mt * mt * p1[1] +
+        3 * mt * mt * t * cp1y +
+        3 * mt * t * t * cp2y +
+        t * t * t * p2[1];
+      out.push([x, y]);
+    }
+  }
+  out.push(closed ? pts[0] : pts[n - 1]);
+  return out;
 }
 
 function buildArcPathSvg(
@@ -77,13 +148,14 @@ function primitiveToSvg(prim: DraftingPrimitive2D): string {
   if (prim.kind === 'polyline') {
     const st = LAYER_STYLES[prim.layer];
     const da = st.dasharray ? ` stroke-dasharray="${st.dasharray}"` : '';
-    const d =
-      prim.points
-        .map(
-          ([x, y], i) =>
-            `${i === 0 ? 'M' : 'L'} ${x.toFixed(2)} ${(-y).toFixed(2)}`
-        )
-        .join(' ') + (prim.closed ? ' Z' : '');
+    const d = prim.smooth
+      ? catmullRomToSvgPath(prim.points, prim.closed)
+      : prim.points
+          .map(
+            ([x, y], i) =>
+              `${i === 0 ? 'M' : 'L'} ${x.toFixed(2)} ${(-y).toFixed(2)}`
+          )
+          .join(' ') + (prim.closed ? ' Z' : '');
     return `<path d="${d}" fill="none" stroke="${st.stroke}" stroke-width="${st.width}"${da} stroke-linecap="round" stroke-linejoin="round" />`;
   }
   if (prim.kind === 'point') {
@@ -91,16 +163,18 @@ function primitiveToSvg(prim: DraftingPrimitive2D): string {
     const dy = prim.dy ?? 2.2;
     return `<circle cx="${prim.x.toFixed(2)}" cy="${(-prim.y).toFixed(2)}" r="0.85" fill="#0f172a" />` +
       (prim.label
-        ? `<text x="${(prim.x + dx).toFixed(2)}" y="${(-prim.y - dy).toFixed(2)}" font-family="monospace" font-size="3.6" font-weight="600" fill="#0f172a">${esc(prim.label)}</text>`
+        ? `<text x="${(prim.x + dx).toFixed(2)}" y="${(-prim.y - dy).toFixed(2)}" font-family="monospace" font-size="3.6" font-weight="600" fill="#0f172a" stroke="#ffffff" stroke-width="1.0" paint-order="stroke">${esc(prim.label)}</text>`
         : '');
   }
   if (prim.kind === 'angle_arc') {
     const st = LAYER_STYLES[prim.layer];
     const d = buildArcPathSvg(prim.cx, prim.cy, prim.r, prim.startRad, prim.endRad, true);
-    const mid = (prim.startRad + prim.endRad) / 2;
+    let sweep = prim.endRad - prim.startRad;
+    if (sweep < 0) sweep += Math.PI * 2;
+    const mid = prim.startRad + sweep * 0.5;
     const tx = prim.cx + (prim.r + 3.5) * Math.cos(mid);
     const ty = -(prim.cy + (prim.r + 3.5) * Math.sin(mid));
-    return `<path d="${d}" fill="none" stroke="${st.stroke}" stroke-width="0.35" /><text x="${tx.toFixed(2)}" y="${ty.toFixed(2)}" font-family="monospace" font-size="3.3" fill="${st.stroke}" text-anchor="middle">${esc(prim.label)}</text>`;
+    return `<path d="${d}" fill="none" stroke="${st.stroke}" stroke-width="0.35" /><text x="${tx.toFixed(2)}" y="${ty.toFixed(2)}" font-family="monospace" font-size="3.3" fill="${st.stroke}" stroke="#ffffff" stroke-width="1.0" paint-order="stroke" text-anchor="middle">${esc(prim.label)}</text>`;
   }
   if (prim.kind === 'dimension') {
     const dx = prim.x2 - prim.x1;
@@ -117,7 +191,7 @@ function primitiveToSvg(prim: DraftingPrimitive2D): string {
     return `<line x1="${prim.x1.toFixed(2)}" y1="${(-prim.y1).toFixed(2)}" x2="${ox1.toFixed(2)}" y2="${(-oy1).toFixed(2)}" stroke="#475569" stroke-width="0.22" />` +
       `<line x1="${prim.x2.toFixed(2)}" y1="${(-prim.y2).toFixed(2)}" x2="${ox2.toFixed(2)}" y2="${(-oy2).toFixed(2)}" stroke="#475569" stroke-width="0.22" />` +
       `<line x1="${ox1.toFixed(2)}" y1="${(-oy1).toFixed(2)}" x2="${ox2.toFixed(2)}" y2="${(-oy2).toFixed(2)}" stroke="#475569" stroke-width="0.3" />` +
-      `<text x="${mx.toFixed(2)}" y="${(-my).toFixed(2)}" font-family="monospace" font-size="3.3" font-weight="600" fill="#475569" text-anchor="middle">${esc(prim.text)}</text>`;
+      `<text x="${mx.toFixed(2)}" y="${(-my).toFixed(2)}" font-family="monospace" font-size="3.3" font-weight="600" fill="#475569" stroke="#ffffff" stroke-width="1.0" paint-order="stroke" text-anchor="middle">${esc(prim.text)}</text>`;
   }
   return '';
 }
@@ -159,12 +233,10 @@ export function download2DConstructionPDF(solved: SolvedConstruction2D) {
   const pageH = 210;
   const border = 10;
 
-  // Sheet border & Title Block
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.5);
   doc.rect(border, border, pageW - border * 2, pageH - border * 2);
 
-  // Title Block bottom-right
   const tbW = 110;
   const tbH = 22;
   const tbX = pageW - border - tbW;
@@ -179,7 +251,6 @@ export function download2DConstructionPDF(solved: SolvedConstruction2D) {
   doc.text(solved.subtitle, tbX + 3, tbY + 12, { maxWidth: tbW - 6 });
   doc.text('OrthoSight Studio • First-Angle / ISO 128 • Units: mm', tbX + 3, tbY + 18);
 
-  // Fit drawing into drawable area
   const drawW = pageW - border * 2 - 12;
   const drawH = pageH - border * 2 - tbH - 12;
   const { minX, maxX, minY, maxY } = solved.bounds;
@@ -193,21 +264,22 @@ export function download2DConstructionPDF(solved: SolvedConstruction2D) {
   const tx = (x: number) => offsetX + x * scale;
   const ty = (y: number) => offsetY - y * scale;
 
+  const applyPdfLayer = (layer: CadLayer2D) => {
+    const st = LAYER_STYLES[layer];
+    doc.setDrawColor(st.stroke);
+    doc.setLineWidth(st.width * 0.5);
+    doc.setLineDashPattern(st.pdfDash ?? [], 0);
+  };
+
   for (const prim of solved.primitives) {
     if (prim.kind === 'line') {
-      const st = LAYER_STYLES[prim.layer];
-      doc.setDrawColor(st.stroke);
-      doc.setLineWidth(st.width * 0.5);
+      applyPdfLayer(prim.layer);
       doc.line(tx(prim.x1), ty(prim.y1), tx(prim.x2), ty(prim.y2));
     } else if (prim.kind === 'circle') {
-      const st = LAYER_STYLES[prim.layer];
-      doc.setDrawColor(st.stroke);
-      doc.setLineWidth(st.width * 0.5);
+      applyPdfLayer(prim.layer);
       doc.circle(tx(prim.cx), ty(prim.cy), prim.r * scale, 'S');
     } else if (prim.kind === 'arc') {
-      const st = LAYER_STYLES[prim.layer];
-      doc.setDrawColor(st.stroke);
-      doc.setLineWidth(st.width * 0.5);
+      applyPdfLayer(prim.layer);
       const steps = 24;
       const ccw = prim.ccw ?? true;
       let sweep = prim.endRad - prim.startRad;
@@ -224,32 +296,82 @@ export function download2DConstructionPDF(solved: SolvedConstruction2D) {
         );
       }
     } else if (prim.kind === 'polyline' && prim.points.length >= 2) {
-      const st = LAYER_STYLES[prim.layer];
-      doc.setDrawColor(st.stroke);
-      doc.setLineWidth(st.width * 0.55);
-      for (let i = 0; i < prim.points.length - 1; i++) {
-        doc.line(
-          tx(prim.points[i][0]),
-          ty(prim.points[i][1]),
-          tx(prim.points[i + 1][0]),
-          ty(prim.points[i + 1][1])
-        );
+      applyPdfLayer(prim.layer);
+      const pts = prim.smooth
+        ? sampleCatmullRom(prim.points, prim.closed, 6)
+        : prim.points;
+      for (let i = 0; i < pts.length - 1; i++) {
+        doc.line(tx(pts[i][0]), ty(pts[i][1]), tx(pts[i + 1][0]), ty(pts[i + 1][1]));
       }
-      if (prim.closed && prim.points.length > 2) {
-        const last = prim.points[prim.points.length - 1];
-        const first = prim.points[0];
+      if (!prim.smooth && prim.closed && pts.length > 2) {
+        const last = pts[pts.length - 1];
+        const first = pts[0];
         doc.line(tx(last[0]), ty(last[1]), tx(first[0]), ty(first[1]));
       }
     } else if (prim.kind === 'point') {
+      doc.setLineDashPattern([], 0);
       doc.setFillColor(15, 23, 42);
       doc.circle(tx(prim.x), ty(prim.y), 0.5, 'F');
       if (prim.label) {
         doc.setFont('courier', 'bold');
         doc.setFontSize(7.5);
+        doc.setTextColor(15, 23, 42);
         doc.text(prim.label, tx(prim.x + (prim.dx ?? 2)), ty(prim.y + (prim.dy ?? 2)));
       }
+    } else if (prim.kind === 'angle_arc') {
+      applyPdfLayer(prim.layer);
+      let sweep = prim.endRad - prim.startRad;
+      if (sweep < 0) sweep += Math.PI * 2;
+      const steps = 16;
+      for (let i = 0; i < steps; i++) {
+        const a1 = prim.startRad + (sweep * i) / steps;
+        const a2 = prim.startRad + (sweep * (i + 1)) / steps;
+        doc.line(
+          tx(prim.cx + prim.r * Math.cos(a1)),
+          ty(prim.cy + prim.r * Math.sin(a1)),
+          tx(prim.cx + prim.r * Math.cos(a2)),
+          ty(prim.cy + prim.r * Math.sin(a2))
+        );
+      }
+      const mid = prim.startRad + sweep * 0.5;
+      doc.setLineDashPattern([], 0);
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(7);
+      doc.setTextColor(71, 85, 105);
+      doc.text(
+        prim.label,
+        tx(prim.cx + (prim.r + 3.5) * Math.cos(mid)),
+        ty(prim.cy + (prim.r + 3.5) * Math.sin(mid)),
+        { align: 'center' }
+      );
+    } else if (prim.kind === 'dimension') {
+      doc.setLineDashPattern([], 0);
+      doc.setDrawColor(71, 85, 105);
+      doc.setLineWidth(0.2);
+      const dx = prim.x2 - prim.x1;
+      const dy = prim.y2 - prim.y1;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const ox1 = prim.x1 + nx * prim.offset;
+      const oy1 = prim.y1 + ny * prim.offset;
+      const ox2 = prim.x2 + nx * prim.offset;
+      const oy2 = prim.y2 + ny * prim.offset;
+      doc.line(tx(prim.x1), ty(prim.y1), tx(ox1), ty(oy1));
+      doc.line(tx(prim.x2), ty(prim.y2), tx(ox2), ty(oy2));
+      doc.line(tx(ox1), ty(oy1), tx(ox2), ty(oy2));
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(7);
+      doc.setTextColor(71, 85, 105);
+      doc.text(
+        prim.text,
+        tx((ox1 + ox2) * 0.5 + nx * 2.4),
+        ty((oy1 + oy2) * 0.5 + ny * 2.4),
+        { align: 'center' }
+      );
     }
   }
+  doc.setLineDashPattern([], 0);
 
   // Page 2: Steps & Verification Results Summary
   doc.addPage('a4', 'landscape');
@@ -259,6 +381,7 @@ export function download2DConstructionPDF(solved: SolvedConstruction2D) {
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
+  doc.setTextColor(15, 23, 42);
   doc.text(`${solved.title} — Construction Steps & Verification`, border + 6, border + 10);
 
   let curY = border + 18;

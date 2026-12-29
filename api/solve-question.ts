@@ -46,6 +46,17 @@ const GEMINI_SLOTS: GeminiSlot[] = [
   { provider: 'gemini', model: 'gemini-3.5-flash-lite', thinkingLevel: 'LOW' },
 ];
 
+function parseKeyList(raw?: string): string[] {
+  return (raw ?? '')
+    .split(',')
+    .map((k) => k.trim())
+    .filter((k) => k.length > 8);
+}
+
+function stripJsonFences(raw: string): string {
+  return raw.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
+}
+
 function scrubSecrets(msg: string, secrets: string[]): string {
   let out = msg;
   for (const s of secrets) {
@@ -56,14 +67,7 @@ function scrubSecrets(msg: string, secrets: string[]): string {
   return out.slice(0, 220);
 }
 
-export default async function handler(req: Request): Promise<Response> {
-  if (req.method !== 'POST') {
-    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-      status: 405,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }
-
+export async function POST(req: Request): Promise<Response> {
   const allowedOrigin = process.env.ALLOWED_ORIGIN;
   if (allowedOrigin) {
     const reqOrigin = req.headers.get('origin');
@@ -105,9 +109,13 @@ export default async function handler(req: Request): Promise<Response> {
       );
     }
 
-    const openRouterKey = process.env.OPENROUTER_API_KEY || process.env.OPENROUTER_API_KEYS?.split(',')[0]?.trim();
-    const geminiKey = process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEYS?.split(',')[0]?.trim();
-    const secretList = [openRouterKey ?? '', geminiKey ?? ''].filter(Boolean);
+    const openRouterKeys = parseKeyList(
+      process.env.OPENROUTER_API_KEYS || process.env.OPENROUTER_API_KEY
+    );
+    const geminiKeys = parseKeyList(
+      process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY
+    );
+    const secretList = [...openRouterKeys, ...geminiKeys];
 
     if (secretList.length === 0) {
       return new Response(
@@ -121,156 +129,177 @@ export default async function handler(req: Request): Promise<Response> {
 
     const diagnostics: string[] = [];
 
+    const hasGemini = geminiKeys.length > 0;
+    const hasOpenRouter = openRouterKeys.length > 0;
+
     // Try Gemini slots if geminiKey is configured (or if preferredModel starts with gemini-)
     const tryGeminiFirst =
-      Boolean(geminiKey) &&
+      hasGemini &&
       (!body.preferredModel || body.preferredModel.startsWith('gemini-'));
 
     const orderedProviders: Array<OpenRouterSlot | GeminiSlot> = [];
     if (body.preferredModel) {
       const gMatch = GEMINI_SLOTS.find((s) => s.model === body.preferredModel);
       const oMatch = OPENROUTER_SLOTS.find((s) => s.model === body.preferredModel);
-      if (gMatch && geminiKey) orderedProviders.push(gMatch);
-      if (oMatch && openRouterKey) orderedProviders.push(oMatch);
+      if (gMatch && hasGemini) orderedProviders.push(gMatch);
+      if (oMatch && hasOpenRouter) orderedProviders.push(oMatch);
     }
-    if (tryGeminiFirst && geminiKey) {
+    if (tryGeminiFirst && hasGemini) {
       for (const s of GEMINI_SLOTS) {
         if (!orderedProviders.includes(s)) orderedProviders.push(s);
       }
     }
-    if (openRouterKey) {
+    if (hasOpenRouter) {
       for (const s of OPENROUTER_SLOTS) {
         if (!orderedProviders.includes(s)) orderedProviders.push(s);
       }
     }
-    if (!tryGeminiFirst && geminiKey) {
+    if (!tryGeminiFirst && hasGemini) {
       for (const s of GEMINI_SLOTS) {
         if (!orderedProviders.includes(s)) orderedProviders.push(s);
       }
     }
 
     for (const slot of orderedProviders) {
-      try {
-        let rawContent = '';
-        if (slot.provider === 'openrouter' && openRouterKey) {
-          const userContent: Array<
-            | { type: 'text'; text: string }
-            | { type: 'image_url'; image_url: { url: string } }
-          > = [];
+      const keysForSlot = slot.provider === 'openrouter' ? openRouterKeys : geminiKeys;
+      for (const apiKey of keysForSlot) {
+        try {
+          let rawContent = '';
+          if (slot.provider === 'openrouter') {
+            const userContent: Array<
+              | { type: 'text'; text: string }
+              | { type: 'image_url'; image_url: { url: string } }
+            > = [];
 
-          const promptPrefix = slot.supportsJsonSchema
-            ? body.promptText ?? 'Parse this engineering drawing problem into JSON.'
-            : `${body.promptText ?? 'Parse this engineering drawing problem into JSON.'}\n\nJSON Schema:\n${JSON.stringify(strictSchema)}`;
-          userContent.push({ type: 'text', text: promptPrefix });
+            const promptPrefix = slot.supportsJsonSchema
+              ? body.promptText ?? 'Parse this engineering drawing problem into JSON.'
+              : `${body.promptText ?? 'Parse this engineering drawing problem into JSON.'}\n\nJSON Schema:\n${JSON.stringify(strictSchema)}`;
+            userContent.push({ type: 'text', text: promptPrefix });
 
-          if (body.imageBase64) {
-            const dataUrl = body.imageBase64.startsWith('data:')
-              ? body.imageBase64
-              : `data:${mimeType};base64,${body.imageBase64}`;
-            userContent.push({ type: 'image_url', image_url: { url: dataUrl } });
-          }
+            if (body.imageBase64) {
+              const dataUrl = body.imageBase64.startsWith('data:')
+                ? body.imageBase64
+                : `data:${mimeType};base64,${body.imageBase64}`;
+              userContent.push({ type: 'image_url', image_url: { url: dataUrl } });
+            }
 
-          const payload: Record<string, unknown> = {
-            model: slot.model,
-            messages: [
-              { role: 'system', content: SYSTEM_PROMPT },
-              { role: 'user', content: userContent },
-            ],
-            response_format: slot.supportsJsonSchema
-              ? {
-                  type: 'json_schema',
-                  json_schema: {
-                    name: 'question_solution',
-                    strict: true,
-                    schema: strictSchema,
-                  },
-                }
-              : { type: 'json_object' },
-          };
+            const payload: Record<string, unknown> = {
+              model: slot.model,
+              max_tokens: 4096,
+              messages: [
+                { role: 'system', content: SYSTEM_PROMPT },
+                { role: 'user', content: userContent },
+              ],
+              response_format: slot.supportsJsonSchema
+                ? {
+                    type: 'json_schema',
+                    json_schema: {
+                      name: 'question_solution',
+                      strict: true,
+                      schema: strictSchema,
+                    },
+                  }
+                : { type: 'json_object' },
+            };
 
-          if (slot.supportsJsonSchema) {
-            payload.provider = { require_parameters: true };
+            if (slot.supportsJsonSchema) {
+              payload.provider = { require_parameters: true };
+            } else {
+              payload.plugins = [{ id: 'response-healing' }];
+            }
+
+            const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                'Content-Type': 'application/json',
+                'HTTP-Referer': process.env.APP_URL ?? 'https://orthosight-3d.local',
+                'X-Title': 'OrthoSight 3D',
+              },
+              body: JSON.stringify(payload),
+            });
+
+            if (!res.ok) {
+              const errTxt = scrubSecrets(await res.text(), secretList);
+              diagnostics.push(`${slot.model}: HTTP ${res.status} — ${errTxt}`);
+              if (res.status === 429 || res.status === 401 || res.status === 402) {
+                continue; // try next key for this slot
+              }
+              break;
+            }
+
+            const data = (await res.json()) as {
+              choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
+            };
+            if (data.choices?.[0]?.finish_reason === 'length') {
+              diagnostics.push(`${slot.model}: Truncated output (finish_reason=length)`);
+              break;
+            }
+            rawContent = data.choices?.[0]?.message?.content ?? '{}';
           } else {
-            payload.plugins = [{ id: 'response-healing' }];
+            const parts: Array<
+              | { text: string }
+              | { inlineData: { mimeType: string; data: string } }
+            > = [{ text: `${SYSTEM_PROMPT}\n\n${body.promptText ?? 'Solve this engineering drawing problem.'}` }];
+
+            if (body.imageBase64) {
+              const cleanB64 = body.imageBase64.replace(/^data:[^;]+;base64,/, '');
+              parts.push({ inlineData: { mimeType, data: cleanB64 } });
+            }
+
+            const res = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${slot.model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  contents: [{ role: 'user', parts }],
+                  generationConfig: {
+                    responseMimeType: 'application/json',
+                    responseJsonSchema: rawJsonSchema,
+                    thinkingConfig: { thinkingLevel: slot.thinkingLevel },
+                  },
+                }),
+              }
+            );
+
+            if (!res.ok) {
+              const errTxt = scrubSecrets(await res.text(), secretList);
+              diagnostics.push(`${slot.model}: HTTP ${res.status} — ${errTxt}`);
+              if (res.status === 429 || res.status === 401 || res.status === 403) {
+                continue; // try next key for this slot
+              }
+              break;
+            }
+
+            const data = (await res.json()) as {
+              candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            };
+            rawContent = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
           }
 
-          const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${openRouterKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(payload),
+          const parsedJson = JSON.parse(stripJsonFences(rawContent)) as Record<string, unknown>;
+          const validated = QuestionSolutionSchema.safeParse({
+            ...parsedJson,
+            model: slot.model,
           });
 
-          if (!res.ok) {
-            const errTxt = scrubSecrets(await res.text(), secretList);
-            diagnostics.push(`${slot.model}: HTTP ${res.status} — ${errTxt}`);
-            continue;
+          if (!validated.success) {
+            diagnostics.push(
+              `${slot.model}: Schema mismatch — ${validated.error.issues[0]?.message ?? 'invalid JSON'}`
+            );
+            break;
           }
 
-          const data = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          rawContent = data.choices?.[0]?.message?.content ?? '{}';
-        } else if (slot.provider === 'gemini' && geminiKey) {
-          const parts: Array<
-            | { text: string }
-            | { inlineData: { mimeType: string; data: string } }
-          > = [{ text: `${SYSTEM_PROMPT}\n\n${body.promptText ?? 'Solve this engineering drawing problem.'}` }];
-
-          if (body.imageBase64) {
-            const cleanB64 = body.imageBase64.replace(/^data:[^;]+;base64,/, '');
-            parts.push({ inlineData: { mimeType, data: cleanB64 } });
-          }
-
-          const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${slot.model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ role: 'user', parts }],
-                generationConfig: {
-                  responseMimeType: 'application/json',
-                  thinkingConfig: { thinkingLevel: slot.thinkingLevel },
-                },
-              }),
-            }
+          return new Response(
+            JSON.stringify({ ...validated.data, modelId: slot.model }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
           );
-
-          if (!res.ok) {
-            const errTxt = scrubSecrets(await res.text(), secretList);
-            diagnostics.push(`${slot.model}: HTTP ${res.status} — ${errTxt}`);
-            continue;
-          }
-
-          const data = (await res.json()) as {
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-          };
-          rawContent = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
+        } catch (slotErr) {
+          const msg = slotErr instanceof Error ? slotErr.message : 'Request failed';
+          diagnostics.push(`${slot.model}: ${scrubSecrets(msg, secretList)}`);
+          break;
         }
-
-        const parsedJson = JSON.parse(rawContent) as Record<string, unknown>;
-        const validated = QuestionSolutionSchema.safeParse({
-          ...parsedJson,
-          model: slot.model,
-        });
-
-        if (!validated.success) {
-          diagnostics.push(
-            `${slot.model}: Schema mismatch — ${validated.error.issues[0]?.message ?? 'invalid JSON'}`
-          );
-          continue;
-        }
-
-        return new Response(
-          JSON.stringify({ ...validated.data, modelId: slot.model }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      } catch (slotErr) {
-        const msg = slotErr instanceof Error ? slotErr.message : 'Request failed';
-        diagnostics.push(`${slot.model}: ${scrubSecrets(msg, secretList)}`);
       }
     }
 

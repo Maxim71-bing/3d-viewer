@@ -30,6 +30,8 @@ function describeSolidDimensions(solid: SolidEntity): string {
       return `Right circular cone, base Ø${((p.baseRadius ?? 28) * 2).toFixed(0)} mm, axis ${p.height ?? 72} mm`;
     case 'cone_frustum':
       return `Cone frustum, base Ø${((p.baseRadius ?? 32) * 2).toFixed(0)} mm, top Ø${((p.topRadius ?? 15) * 2).toFixed(0)} mm, height ${p.height ?? 56} mm`;
+    case 'cylinder':
+      return `Right circular cylinder, base Ø${((p.baseRadius ?? 28) * 2).toFixed(0)} mm, axis ${p.height ?? 70} mm`;
     case 'sphere':
       return `Sphere, Ø${((p.baseRadius ?? 24) * 2).toFixed(0)} mm`;
   }
@@ -72,6 +74,48 @@ export function generate3DSteps(params: {
   }
 
   const dimSummary = describeSolidDimensions(primary);
+
+  if (aiMeta?.steps && aiMeta.steps.length > 0) {
+    aiMeta.steps.forEach((st, sIdx) => {
+      steps.push({
+        index: idx++,
+        id: `ai-step-${sIdx + 1}`,
+        phase: `AI Step ${sIdx + 1}`,
+        title: st.title,
+        instruction: st.instruction,
+        linked3DStageIndex:
+          stepper.enabled && sIdx < stepper.stages.length ? sIdx : undefined,
+        linked3DAction: 'none',
+      });
+    });
+
+    results.push({
+      label: 'Active Solid',
+      value: `${primary.label} (${dimSummary})`,
+      passed: true,
+    });
+    if (stepper.enabled && stepper.stages.length > 0) {
+      results.push({
+        label: 'Projection Stages',
+        value: `${stepper.stages.length} stages active`,
+        passed: true,
+      });
+    }
+    if (sectionPlane.enabled) {
+      results.push({
+        label: 'Section Plane',
+        value: `${sectionPlane.axis.replace('_', ' ')} @ ${sectionPlane.positionMm.toFixed(0)} mm`,
+        passed: true,
+      });
+    }
+
+    return {
+      title: aiMeta.problemSummary ? aiMeta.problemSummary : `${primary.label} — AI Solution`,
+      subtitle: `${solids.filter((s) => s.visible).length} visible solid(s) • First-Angle Orthographic & Sight`,
+      steps,
+      results,
+    };
+  }
 
   // 1. Multi-stage projection steps OR single-stage solid setup
   if (stepper.enabled && stepper.stages.length > 0) {
@@ -143,7 +187,9 @@ export function generate3DSteps(params: {
         ? `Horizontal cutting plane at y = ${sectionPlane.positionMm.toFixed(1)} mm above HP (VT parallel to X–Y)`
         : sectionPlane.axis === 'vertical_vp'
           ? `Vertical cutting plane at z = ${sectionPlane.positionMm.toFixed(1)} mm in front of VP (HT parallel to X–Y)`
-          : `Auxiliary inclined plane (AIP) at y = ${sectionPlane.positionMm.toFixed(1)} mm, tilted ${sectionPlane.tiltDeg.toFixed(1)}° to HP`;
+          : sectionPlane.axis === 'inclined_vp'
+            ? `Auxiliary vertical plane (AVP) perpendicular to HP, inclined ${sectionPlane.tiltDeg.toFixed(1)}° to VP (HT at z = ${sectionPlane.positionMm.toFixed(1)} mm)`
+            : `Auxiliary inclined plane (AIP) at y = ${sectionPlane.positionMm.toFixed(1)} mm, tilted ${sectionPlane.tiltDeg.toFixed(1)}° to HP`;
 
     steps.push({
       index: idx++,
@@ -154,7 +200,9 @@ export function generate3DSteps(params: {
       formulaNote:
         sectionPlane.axis === 'inclined'
           ? `True Shape width = Top View depth; length along X₁–Y₁ = cut length / cos(${sectionPlane.tiltDeg.toFixed(0)}°)`
-          : 'Cutting plane parallel to HP/VP yields True Shape directly in the opposite view',
+          : sectionPlane.axis === 'inclined_vp'
+            ? `True Shape height = Front View height; width along X₁–Y₁ = cut length / cos(${sectionPlane.tiltDeg.toFixed(0)}°)`
+            : 'Cutting plane parallel to HP/VP yields True Shape directly in the opposite view',
       linked3DAction: 'open_true_shape',
     });
 
@@ -163,12 +211,14 @@ export function generate3DSteps(params: {
       value:
         sectionPlane.axis === 'inclined'
           ? `AIP @ ${sectionPlane.tiltDeg.toFixed(1)}°, y=${sectionPlane.positionMm.toFixed(0)} mm`
-          : `${sectionPlane.axis === 'horizontal' ? 'HP-parallel' : 'VP-parallel'} @ ${sectionPlane.positionMm.toFixed(0)} mm`,
+          : sectionPlane.axis === 'inclined_vp'
+            ? `AVP @ ${sectionPlane.tiltDeg.toFixed(1)}°, z=${sectionPlane.positionMm.toFixed(0)} mm`
+            : `${sectionPlane.axis === 'horizontal' ? 'HP-parallel' : 'VP-parallel'} @ ${sectionPlane.positionMm.toFixed(0)} mm`,
       passed: true,
     });
   }
 
-  // 3. Surface Development step (applicable to prisms, pyramids, cones, frustums, cubes)
+  // 3. Surface Development step (applicable to prisms, pyramids, cones, frustums, cylinders, cubes)
   if (primary.kind !== 'sphere') {
     const isRadial =
       primary.kind === 'cone' ||
@@ -177,7 +227,9 @@ export function generate3DSteps(params: {
       primary.kind === 'pyramid_frustum';
     const h = primary.params.height ?? 65;
     const r =
-      primary.kind === 'cone' || primary.kind === 'cone_frustum'
+      primary.kind === 'cone' ||
+      primary.kind === 'cone_frustum' ||
+      primary.kind === 'cylinder'
         ? primary.params.baseRadius ?? 28
         : ((primary.params.baseEdge ?? 30) / (2 * Math.sin(Math.PI / (primary.params.sides ?? 4))));
     const slantL = isRadial ? Math.hypot(r, h) : h;

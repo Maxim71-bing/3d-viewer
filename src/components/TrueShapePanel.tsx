@@ -86,7 +86,10 @@ export function TrueShapePanel() {
             Area: {ts.areaMm2.toFixed(1)} mm²
           </span>
           <span className="font-mono-num text-slate-500">
-            ∠ {ts.planeAngleDeg}° to HP
+            ∠ {ts.planeAngleDeg}° to{' '}
+            {sectionPlane.axis === 'inclined_vp' || sectionPlane.axis === 'vertical_vp'
+              ? 'VP'
+              : 'HP'}
           </span>
         </div>
         <button

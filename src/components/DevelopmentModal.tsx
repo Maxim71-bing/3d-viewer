@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { FileCode2, FileText, Maximize2, X } from 'lucide-react';
 import { computeSurfaceDevelopment } from '../geometry/surfaceDevelopment';
 import {
@@ -26,6 +26,20 @@ export function DevelopmentModal({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState<{ x: number; y: number } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const sheetContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const el = sheetContainerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      setZoom((z) => Math.min(6, Math.max(0.3, z * factor)));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [isOpen]);
 
   const activeSolid = useMemo(() => {
     const id = targetSolidId ?? selectedSolidId;
@@ -173,12 +187,8 @@ export function DevelopmentModal({
 
         {/* 2D CAD Sheet */}
         <div
+          ref={sheetContainerRef}
           className="relative flex-1 bg-[#fafbfd] overflow-hidden cursor-grab active:cursor-grabbing"
-          onWheel={(e) => {
-            e.preventDefault();
-            const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-            setZoom((z) => Math.min(6, Math.max(0.3, z * factor)));
-          }}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
             setDragging({ x: e.clientX, y: e.clientY });

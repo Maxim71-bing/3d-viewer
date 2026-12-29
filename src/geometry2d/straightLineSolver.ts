@@ -104,7 +104,25 @@ export function solveStraightLine2D(
       TL = TV / Math.cos(theta * DEG2RAD);
     }
 
-    // dx <-> FV, dy, alpha
+    // dx, dy, dz <-> FV, TV, alpha, beta
+    if (dy === null && FV !== null && dx !== null && FV >= dx - 1e-4) {
+      dy = Math.sqrt(Math.max(0, FV * FV - dx * dx));
+    }
+    if (dz === null && TV !== null && dx !== null && TV >= dx - 1e-4) {
+      dz = Math.sqrt(Math.max(0, TV * TV - dx * dx));
+    }
+    if (FV === null && dy !== null && alpha !== null && alpha > 0.1) {
+      FV = dy / Math.sin(alpha * DEG2RAD);
+    }
+    if (TV === null && dz !== null && beta !== null && beta > 0.1) {
+      TV = dz / Math.sin(beta * DEG2RAD);
+    }
+    if (FV === null && dx !== null && alpha !== null && alpha < 89.9) {
+      FV = dx / Math.cos(alpha * DEG2RAD);
+    }
+    if (TV === null && dx !== null && beta !== null && beta < 89.9) {
+      TV = dx / Math.cos(beta * DEG2RAD);
+    }
     if (dx === null && FV !== null && dy !== null && FV >= dy - 1e-4) {
       dx = Math.sqrt(Math.max(0, FV * FV - dy * dy));
     }
@@ -211,9 +229,11 @@ export function solveStraightLine2D(
   const xyMax = Math.max(xB, xA + TL) + 28;
 
   if (strategy === 'midpoint_symmetry') {
-    const xM = (xA + xB) / 2;
-    const yMid = (yA + yB) / 2;
-    const zMid = (zA + zB) / 2;
+    const xM = (xA + xB) * 0.5;
+    const yMid = (yA + yB) * 0.5;
+    const zMid = (zA + zB) * 0.5;
+    const halfTV = TV * 0.5;
+    const halfFV = FV * 0.5;
 
     const s1 = b.addStep({
       phase: 'Setup',
@@ -236,15 +256,27 @@ export function solveStraightLine2D(
     b.line(s2, 'locus', xA - 12, yB, xyMax - 6, yB);
     b.line(s2, 'locus', xA - 12, -zA, xyMax - 6, -zA);
     b.line(s2, 'locus', xA - 12, -zB, xyMax - 6, -zB);
+    b.line(s2, 'true_length', xM, yMid, xM + halfTV, yB);
+    b.point(s2, 'true_length', xM + halfTV, yB, `${lB}₁'`, 1.5, 2);
+    b.line(s2, 'true_length', xM, -zMid, xM + halfFV, -zB);
+    b.point(s2, 'true_length', xM + halfFV, -zB, `${lB}₂`, 1.5, -3.5);
 
     const s3 = b.addStep({
       phase: 'Rotating-Line Arcs',
       title: `Construct Right Half m'${lB}' & m${lB} via Compass Arcs`,
-      instruction: `Swing half-view lengths FV/2 = ${(FV / 2).toFixed(1)} mm from m' and TV/2 = ${(TV / 2).toFixed(1)} mm from m to locate ${lB}' and ${lB}.`,
-      compassHint: { centerLabel: "m'", radiusMm: FV / 2 },
+      instruction: `Swing half-view lengths FV/2 = ${halfFV.toFixed(1)} mm from m' and TV/2 = ${halfTV.toFixed(1)} mm from m to locate ${lB}' and ${lB}.`,
+      compassHint: { centerLabel: "m'", radiusMm: halfFV },
     });
-    b.arc(s3, 'compass_arc', xM, yMid, FV / 2, -0.25, 0.75, { ccw: true, showCenterMark: true });
-    b.arc(s3, 'compass_arc', xM, -zMid, TV / 2, -0.75, 0.25, { ccw: true });
+    const angMidFV = Math.atan2(yB - yMid, xB - xM);
+    const angMidTV = Math.atan2(-zB - -zMid, xB - xM);
+    b.arc(s3, 'compass_arc', xM, yMid, halfFV, Math.min(0, angMidFV), Math.max(0, angMidFV), {
+      ccw: true,
+      showCenterMark: true,
+    });
+    b.arc(s3, 'compass_arc', xM, -zMid, halfTV, Math.min(0, angMidTV), Math.max(0, angMidTV), {
+      ccw: true,
+      showCenterMark: true,
+    });
 
     const s4 = b.addStep({
       phase: 'Symmetry Extension',
@@ -289,6 +321,19 @@ export function solveStraightLine2D(
     b.line(s2, 'locus', xA - 8, yB, xyMax - 6, yB);
     b.line(s2, 'true_length', xA, yA, xb1, yb1);
     b.point(s2, 'true_length', xb1, yb1, `${lB}₁'`, 1.5, 2);
+    if (theta > 2) {
+      const angTheta = Math.atan2(yb1 - yA, xb1 - xA);
+      b.angleArc(
+        s2,
+        'dimension',
+        xA,
+        yA,
+        14,
+        Math.min(0, angTheta),
+        Math.max(0, angTheta),
+        `θ=${theta.toFixed(0)}°`
+      );
+    }
 
     // Step 3: Project b1' down to b1 (TV length)
     const s3 = b.addStep({
@@ -314,6 +359,19 @@ export function solveStraightLine2D(
     b.point(s4, 'true_length', xb2, yb2, `${lB}₂`, 1.5, -3.5);
     b.line(s4, 'projector', xb2, yb2, xb2, yA);
     b.point(s4, 'true_length', xb2, yA, `${lB}₂'`, 1.5, 2);
+    if (phi > 2) {
+      const angPhi = Math.atan2(yb2 - -zA, xb2 - xA);
+      b.angleArc(
+        s4,
+        'dimension',
+        xA,
+        -zA,
+        14,
+        Math.min(0, angPhi),
+        Math.max(0, angPhi),
+        `φ=${phi.toFixed(0)}°`
+      );
+    }
 
     // Step 5: Swing Compass Arcs to locate b and b'
     const s5 = b.addStep({
@@ -351,10 +409,15 @@ export function solveStraightLine2D(
       instruction: `Extend FV ${lA}'${lB}' to meet X–Y at h' and project vertically to extended TV ${lA}${lB} to locate HT. Extend TV ${lA}${lB} to meet X–Y at v and project vertically to extended FV ${lA}'${lB}' to locate VT.`,
     });
 
+    let traceMinX = xyMin;
+    let traceMaxX = xyMax;
+
     if (Math.abs(yB - yA) > 1e-3 && Math.abs(xB - xA) > 1e-3) {
       const tH = -yA / (yB - yA);
       const xH = xA + tH * (xB - xA);
       const yHT = -zA + tH * (-zB - -zA);
+      traceMinX = Math.min(traceMinX, xH - 10);
+      traceMaxX = Math.max(traceMaxX, xH + 10);
       b.line(sT, 'projector', xA, yA, xH, 0);
       b.line(sT, 'projector', xH, 0, xH, yHT);
       b.line(sT, 'projector', xA, -zA, xH, yHT);
@@ -366,12 +429,17 @@ export function solveStraightLine2D(
       const tV = -zA / (zB - zA);
       const xV = xA + tV * (xB - xA);
       const yVT = yA + tV * (yB - yA);
+      traceMinX = Math.min(traceMinX, xV - 10);
+      traceMaxX = Math.max(traceMaxX, xV + 10);
       b.line(sT, 'projector', xA, -zA, xV, 0);
       b.line(sT, 'projector', xV, 0, xV, yVT);
       b.line(sT, 'projector', xA, yA, xV, yVT);
       b.point(sT, 'tangent_normal', xV, 0, 'v', 1, -3.5);
       b.point(sT, 'tangent_normal', xV, yVT, 'VT', 1.5, 2);
     }
+
+    if (traceMinX < xyMin) b.line(sT, 'xy_line', traceMinX, 0, xyMin, 0);
+    if (traceMaxX > xyMax) b.line(sT, 'xy_line', xyMax, 0, traceMaxX, 0);
   }
 
   // Verification Results
