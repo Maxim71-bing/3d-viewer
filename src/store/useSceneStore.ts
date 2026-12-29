@@ -31,12 +31,28 @@ function cloneSnapshot(snap: SceneSnapshot): SceneSnapshot {
   return JSON.parse(JSON.stringify(snap)) as SceneSnapshot;
 }
 
-function defaultSolidForKind(kind: SolidKind, count: number): SolidEntity {
+function defaultSolidForKind(
+  kind: SolidKind,
+  count: number,
+  overrideParams?: Partial<SolidParams>,
+  overrideLabel?: string
+): SolidEntity {
   const id = `solid-${kind}-${Date.now().toString(36)}-${count}`;
   const xOffset = (count % 3) * 24 - 24;
+  let base: SolidEntity;
   switch (kind) {
+    case 'cube':
+      base = {
+        id,
+        label: `Cube ${count}`,
+        kind,
+        params: { sides: 4, baseEdge: 40, topEdge: 40, height: 40 },
+        transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
+        visible: true,
+      };
+      break;
     case 'prism':
-      return {
+      base = {
         id,
         label: `Prism ${count}`,
         kind,
@@ -44,8 +60,9 @@ function defaultSolidForKind(kind: SolidKind, count: number): SolidEntity {
         transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
         visible: true,
       };
+      break;
     case 'pyramid':
-      return {
+      base = {
         id,
         label: `Pyramid ${count}`,
         kind,
@@ -53,8 +70,9 @@ function defaultSolidForKind(kind: SolidKind, count: number): SolidEntity {
         transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
         visible: true,
       };
+      break;
     case 'pyramid_frustum':
-      return {
+      base = {
         id,
         label: `Pyramid Frustum ${count}`,
         kind,
@@ -62,8 +80,9 @@ function defaultSolidForKind(kind: SolidKind, count: number): SolidEntity {
         transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
         visible: true,
       };
+      break;
     case 'cone':
-      return {
+      base = {
         id,
         label: `Cone ${count}`,
         kind,
@@ -71,8 +90,9 @@ function defaultSolidForKind(kind: SolidKind, count: number): SolidEntity {
         transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
         visible: true,
       };
+      break;
     case 'cone_frustum':
-      return {
+      base = {
         id,
         label: `Cone Frustum ${count}`,
         kind,
@@ -80,8 +100,9 @@ function defaultSolidForKind(kind: SolidKind, count: number): SolidEntity {
         transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
         visible: true,
       };
+      break;
     case 'sphere':
-      return {
+      base = {
         id,
         label: `Sphere ${count}`,
         kind,
@@ -89,7 +110,15 @@ function defaultSolidForKind(kind: SolidKind, count: number): SolidEntity {
         transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
         visible: true,
       };
+      break;
   }
+  if (overrideParams) {
+    base.params = { ...base.params, ...overrideParams };
+  }
+  if (overrideLabel) {
+    base.label = `${overrideLabel} ${count}`;
+  }
+  return base;
 }
 
 export interface SceneStoreState extends SceneSnapshot {
@@ -109,7 +138,11 @@ export interface SceneStoreState extends SceneSnapshot {
   setTransformTarget: (target: TransformTarget) => void;
   setGizmoMode: (mode: GizmoMode) => void;
   updateIsometric: (patch: Partial<IsometricViewSettings>) => void;
-  addSolid: (kind: SolidKind) => void;
+  addSolid: (
+    kind: SolidKind,
+    overrideParams?: Partial<SolidParams>,
+    overrideLabel?: string
+  ) => void;
   duplicateSolid: (id: string) => void;
   removeSolid: (id: string) => void;
   updateSolidLabel: (id: string, label: string) => void;
@@ -160,9 +193,14 @@ export const useSceneStore = create<SceneStoreState>()(
           isometric: { ...state.isometric, ...patch },
         })),
 
-      addSolid: (kind) =>
+      addSolid: (kind, overrideParams, overrideLabel) =>
         set((state) => {
-          const next = defaultSolidForKind(kind, state.solids.length + 1);
+          const next = defaultSolidForKind(
+            kind,
+            state.solids.length + 1,
+            overrideParams,
+            overrideLabel
+          );
           return {
             solids: [...state.solids, next],
             selectedSolidId: next.id,

@@ -10,17 +10,41 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useSceneStore } from '../store/useSceneStore';
-import type { PivotMode, SolidKind } from '../types/scene';
+import type { PivotMode, SolidKind, SolidParams } from '../types/scene';
 
 type InspectorTab = 'solids' | 'viewer' | 'section';
 
-const SOLID_LIBRARY: Array<{ kind: SolidKind; label: string; short: string }> = [
-  { kind: 'prism', label: 'Polygonal Prism', short: 'Prism' },
-  { kind: 'pyramid', label: 'Polygonal Pyramid', short: 'Pyramid' },
-  { kind: 'pyramid_frustum', label: 'Pyramid Frustum', short: 'Pyr. Frustum' },
-  { kind: 'cone', label: 'Right Cone', short: 'Cone' },
-  { kind: 'cone_frustum', label: 'Cone Frustum', short: 'Cone Frust.' },
-  { kind: 'sphere', label: 'Sphere', short: 'Sphere' },
+const SOLID_LIBRARY: Array<{
+  id: string;
+  kind: SolidKind;
+  label: string;
+  short: string;
+  overrideParams?: Partial<SolidParams>;
+  overrideLabel?: string;
+}> = [
+  { id: 'cube', kind: 'cube', label: 'Cube (Equal Edges)', short: 'Cube' },
+  {
+    id: 'tri_prism',
+    kind: 'prism',
+    label: 'Triangular Prism',
+    short: 'Tri. Prism',
+    overrideParams: { sides: 3, baseEdge: 34, topEdge: 34, height: 65 },
+    overrideLabel: 'Tri. Prism',
+  },
+  {
+    id: 'tri_pyramid',
+    kind: 'pyramid',
+    label: 'Triangular Pyramid',
+    short: 'Tri. Pyramid',
+    overrideParams: { sides: 3, baseEdge: 36, height: 68 },
+    overrideLabel: 'Tri. Pyramid',
+  },
+  { id: 'prism', kind: 'prism', label: 'Polygonal Prism', short: 'Prism' },
+  { id: 'pyramid', kind: 'pyramid', label: 'Polygonal Pyramid', short: 'Pyramid' },
+  { id: 'pyramid_frustum', kind: 'pyramid_frustum', label: 'Pyramid Frustum', short: 'Pyr. Frustum' },
+  { id: 'cone', kind: 'cone', label: 'Right Cone', short: 'Cone' },
+  { id: 'cone_frustum', kind: 'cone_frustum', label: 'Cone Frustum', short: 'Cone Frust.' },
+  { id: 'sphere', kind: 'sphere', label: 'Sphere', short: 'Sphere' },
 ];
 
 export function InspectorSidebar() {
@@ -88,9 +112,11 @@ export function InspectorSidebar() {
               <div className="grid grid-cols-3 gap-1.5">
                 {SOLID_LIBRARY.map((item) => (
                   <button
-                    key={item.kind}
+                    key={item.id}
                     type="button"
-                    onClick={() => addSolid(item.kind)}
+                    onClick={() =>
+                      addSolid(item.kind, item.overrideParams, item.overrideLabel)
+                    }
                     title={item.label}
                     className="flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-sky-50 hover:border-sky-300 hover:text-sky-800 text-[11px] font-medium text-slate-700 transition-colors"
                   >
@@ -184,6 +210,28 @@ export function InspectorSidebar() {
                       className="w-36 px-2 py-0.5 text-[11.5px] font-medium text-slate-800 border border-slate-200 rounded bg-slate-50 focus:outline-none focus:border-sky-500"
                     />
                   </div>
+
+                  {/* Cube parameter (equal side lengths) */}
+                  {selectedSolid.kind === 'cube' && (
+                    <div className="space-y-2.5">
+                      <ParamSlider
+                        label="Edge Length (a)"
+                        value={selectedSolid.params.baseEdge ?? 40}
+                        min={6}
+                        max={90}
+                        step={1}
+                        unit="mm"
+                        onChange={(v) =>
+                          updateSolidParams(selectedSolid.id, {
+                            sides: 4,
+                            baseEdge: v,
+                            topEdge: v,
+                            height: v,
+                          })
+                        }
+                      />
+                    </div>
+                  )}
 
                   {/* Polygonal parameters */}
                   {(selectedSolid.kind === 'prism' ||

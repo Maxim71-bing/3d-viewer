@@ -1,4 +1,5 @@
 export type SolidKind =
+  | 'cube'
   | 'prism'
   | 'pyramid'
   | 'pyramid_frustum'

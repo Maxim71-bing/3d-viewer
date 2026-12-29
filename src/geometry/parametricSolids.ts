@@ -46,9 +46,10 @@ function getPivotOffset(
 }
 
 function buildPolygonalSolid(solid: SolidEntity): BuiltSolidAsset {
-  const N = Math.max(3, Math.min(24, Math.round(solid.params.sides ?? 6)));
-  const aBot = Math.max(2, solid.params.baseEdge ?? 30);
-  const h = Math.max(2, solid.params.height ?? 65);
+  const isCube = solid.kind === 'cube';
+  const N = isCube ? 4 : Math.max(3, Math.min(24, Math.round(solid.params.sides ?? 6)));
+  const aBot = Math.max(2, solid.params.baseEdge ?? (isCube ? 40 : 30));
+  const h = isCube ? aBot : Math.max(2, solid.params.height ?? 65);
 
   let aTop = aBot;
   if (solid.kind === 'pyramid') {
@@ -381,6 +382,7 @@ function buildSphere(solid: SolidEntity): BuiltSolidAsset {
 
 export function buildSolidAsset(solid: SolidEntity): BuiltSolidAsset {
   switch (solid.kind) {
+    case 'cube':
     case 'prism':
     case 'pyramid':
     case 'pyramid_frustum':
