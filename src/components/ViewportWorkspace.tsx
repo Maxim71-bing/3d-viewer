@@ -34,9 +34,11 @@ interface ViewportRefs {
   topRef: React.RefObject<HTMLDivElement | null>;
   pipRef: React.RefObject<HTMLDivElement | null>;
   perspEl: HTMLDivElement | null;
-  onPerspCameraReady: (cam: THREE.PerspectiveCamera) => void;
+  pip2DMode: boolean;
+  onPerspCameraReady: (cam: THREE.PerspectiveCamera | THREE.OrthographicCamera) => void;
   onPerspSettle: () => void;
   registerPerspReset: (fn: () => void) => void;
+  registerSnapIsometric: (fn: () => void) => void;
 }
 
 function SceneController({ refs }: { refs: ViewportRefs }) {
@@ -49,6 +51,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
   const selectedSolidId = useSceneStore((s) => s.selectedSolidId);
   const transformTarget = useSceneStore((s) => s.transformTarget);
   const gizmoMode = useSceneStore((s) => s.gizmoMode);
+  const perspProjection = useSceneStore((s) => s.perspProjection);
   const orthoZoom = useSceneStore((s) => s.orthoZoom);
   const orthoPanX = useSceneStore((s) => s.orthoPanX);
   const orthoPanYFront = useSceneStore((s) => s.orthoPanYFront);
@@ -77,9 +80,25 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
 
   const [gizmoObj, setGizmoObj] = useState<THREE.Object3D | null>(null);
 
+  const isoCam = useMemo(
+    () => new THREE.OrthographicCamera(-100, 100, 100, -100, 0.5, 2000),
+    []
+  );
+  const isoBaseHalfHRef = useRef(82);
+  const pendingTargetRef = useRef<THREE.Vector3 | null>(new THREE.Vector3(0, 26, 52));
+
+  const active3DCam =
+    perspProjection === 'isometric'
+      ? isoCam
+      : (camera as THREE.PerspectiveCamera);
+  const activeCamRef = useRef<THREE.PerspectiveCamera | THREE.OrthographicCamera>(
+    active3DCam
+  );
+  activeCamRef.current = active3DCam;
+
   useEffect(() => {
-    refs.onPerspCameraReady(camera as THREE.PerspectiveCamera);
-  }, [camera, refs]);
+    refs.onPerspCameraReady(active3DCam);
+  }, [active3DCam, refs]);
 
   const eventsRef = useRef(events);
   eventsRef.current = events;
@@ -97,7 +116,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
         const x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
         const y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
         state.pointer.set(x, y);
-        state.raycaster.setFromCamera(state.pointer, state.camera);
+        state.raycaster.setFromCamera(state.pointer, activeCamRef.current);
       },
     });
   }, [setEvents, refs.perspEl]);
@@ -546,7 +565,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     }
 
     // =========================================================================
-    // VIEWPORT 4: Optional True Pseudo-Viewer Picture-in-Picture
+    // VIEWPORT 4: Optional True Pseudo-Viewer Picture-in-Picture (with Hidden Lines)
     // =========================================================================
     if (drafting.showTrueViewerPiP && pipRect && pipRect.width > 4 && pipRect.height > 4) {
       pass1.pipCam.fov = viewer.mode === 'cone_fov' ? viewer.fovDeg : 60;
@@ -560,10 +579,11 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       pass1.pipCam.updateMatrixWorld();
 
       for (const mat of solidMaterialsRef.current.values()) {
-        mat.uniforms.uIsDraftingFlat.value = 0.0;
+        mat.uniforms.uIsDraftingFlat.value = refs.pip2DMode ? 1.0 : 0.0;
       }
+      const pipDistScale = 140 / Math.max(45, vPos.distanceTo(vTarget));
       for (const toggle of edgeTogglesRef.current.values()) {
-        toggle(true, false, 1.0);
+        toggle(true, drafting.showHiddenEdges, pipDistScale);
       }
       pass1.pipCam.getWorldDirection(viewDirTmp);
       for (const updater of silhouetteUpdatersRef.current.values()) {
@@ -571,7 +591,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       }
 
       setScissorRect(pipRect);
-      gl.setClearColor('#dce4ef', 1);
+      gl.setClearColor(refs.pip2DMode ? '#fafbfd' : '#dce4ef', 1);
       gl.clear(true, true, true);
       gl.render(scene, pass1.pipCam);
     }
@@ -632,37 +652,83 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     refs.onPerspSettle();
   };
 
-  const orbitInitializedRef = useRef(false);
-  useEffect(() => {
-    if (orbitRef.current && !orbitInitializedRef.current) {
-      orbitRef.current.target.set(0, 26, 52);
-      orbitRef.current.update();
-      orbitInitializedRef.current = true;
+  const computeVisibleBounds = useCallback(() => {
+    const box = new THREE.Box3();
+    for (const grp of solidGroupsRef.current.values()) {
+      if (grp.visible) {
+        grp.updateMatrixWorld(true);
+        box.expandByObject(grp);
+      }
     }
-  }, [refs.perspEl]);
+    if (box.isEmpty()) {
+      return {
+        center: new THREE.Vector3(0, 26, 52),
+        radius: 62,
+      };
+    }
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    return {
+      center,
+      radius: Math.max(45, size.length() * 0.55),
+    };
+  }, []);
 
   useEffect(() => {
-    refs.registerPerspReset(() => {
-      const perspCam = camera as THREE.PerspectiveCamera;
-      const box = new THREE.Box3();
-      for (const grp of solidGroupsRef.current.values()) {
-        if (grp.visible) {
-          grp.updateMatrixWorld(true);
-          box.expandByObject(grp);
-        }
+    if (orbitRef.current && pendingTargetRef.current) {
+      orbitRef.current.target.copy(pendingTargetRef.current);
+      orbitRef.current.update();
+      pendingTargetRef.current = null;
+    }
+  }, [refs.perspEl, perspProjection]);
+
+  useEffect(() => {
+    const applyIsoFrustum = (center: THREE.Vector3, radius: number) => {
+      const rect = refs.perspRef.current?.getBoundingClientRect();
+      const aspect =
+        rect && rect.height > 0 ? rect.width / rect.height : 1.3;
+      const isoHalfH = radius * 1.25;
+      const isoHalfW = isoHalfH * aspect;
+      isoBaseHalfHRef.current = isoHalfH;
+      isoCam.left = -isoHalfW;
+      isoCam.right = isoHalfW;
+      isoCam.top = isoHalfH;
+      isoCam.bottom = -isoHalfH;
+      const isoDir = new THREE.Vector3(1, 1, 1).normalize();
+      isoCam.position.copy(center).addScaledVector(isoDir, 450);
+      isoCam.up.set(0, 1, 0);
+      isoCam.zoom = 1;
+      isoCam.lookAt(center);
+      isoCam.updateMatrixWorld();
+      isoCam.updateProjectionMatrix();
+    };
+
+    refs.registerSnapIsometric(() => {
+      const { center, radius } = computeVisibleBounds();
+      applyIsoFrustum(center, radius);
+
+      pendingTargetRef.current = center.clone();
+      if (orbitRef.current && activeCamRef.current === isoCam) {
+        orbitRef.current.target.copy(center);
+        orbitRef.current.update();
+        pendingTargetRef.current = null;
       }
-      if (box.isEmpty()) {
-        perspCam.position.set(148, 122, 188);
+      refs.onPerspSettle();
+    });
+
+    refs.registerPerspReset(() => {
+      const { center, radius } = computeVisibleBounds();
+      if (perspProjection === 'isometric') {
+        applyIsoFrustum(center, radius);
         if (orbitRef.current) {
-          orbitRef.current.target.set(0, 26, 52);
+          orbitRef.current.target.copy(center);
           orbitRef.current.update();
         }
       } else {
-        const center = box.getCenter(new THREE.Vector3());
-        const size = box.getSize(new THREE.Vector3());
-        const radius = Math.max(45, size.length() * 0.55);
+        const perspCam = camera as THREE.PerspectiveCamera;
         const dir = new THREE.Vector3(148, 96, 136).normalize();
-        const dist = radius / Math.tan(THREE.MathUtils.degToRad(perspCam.fov * 0.5)) * 1.35;
+        const dist =
+          (radius / Math.tan(THREE.MathUtils.degToRad(perspCam.fov * 0.5))) * 1.35;
         perspCam.position.copy(center).addScaledVector(dir, dist);
         if (orbitRef.current) {
           orbitRef.current.target.copy(center);
@@ -671,7 +737,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       }
       refs.onPerspSettle();
     });
-  }, [camera, refs]);
+  }, [camera, isoCam, perspProjection, refs, computeVisibleBounds]);
 
   return (
     <>
@@ -679,6 +745,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
         <OrbitControls
           makeDefault
           ref={orbitRef}
+          camera={active3DCam}
           domElement={refs.perspEl}
           enableDamping
           dampingFactor={0.08}
@@ -842,6 +909,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
         {gizmoObj && refs.perspEl && (
           <TransformControls
             object={gizmoObj}
+            camera={active3DCam}
             domElement={refs.perspEl}
             mode={gizmoMode}
             space={transformTarget === 'viewer' && gizmoMode === 'rotate' ? 'local' : 'world'}
@@ -871,8 +939,11 @@ export function ViewportWorkspace() {
   const topRef = useRef<HTMLDivElement>(null);
   const pipRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
-  const perspCameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const perspCameraRef = useRef<THREE.PerspectiveCamera | THREE.OrthographicCamera | null>(
+    null
+  );
   const perspResetRef = useRef<(() => void) | null>(null);
+  const snapIsometricRef = useRef<(() => void) | null>(null);
 
   const handlePerspRef = useCallback((el: HTMLDivElement | null) => {
     perspRef.current = el;
@@ -885,6 +956,7 @@ export function ViewportWorkspace() {
   const drafting = useSceneStore((s) => s.drafting);
   const transformTarget = useSceneStore((s) => s.transformTarget);
   const gizmoMode = useSceneStore((s) => s.gizmoMode);
+  const perspProjection = useSceneStore((s) => s.perspProjection);
   const orthoZoom = useSceneStore((s) => s.orthoZoom);
   const orthoPanX = useSceneStore((s) => s.orthoPanX);
   const orthoPanYFront = useSceneStore((s) => s.orthoPanYFront);
@@ -892,11 +964,13 @@ export function ViewportWorkspace() {
 
   const setTransformTarget = useSceneStore((s) => s.setTransformTarget);
   const setGizmoMode = useSceneStore((s) => s.setGizmoMode);
+  const setPerspProjection = useSceneStore((s) => s.setPerspProjection);
   const updateDrafting = useSceneStore((s) => s.updateDrafting);
   const updateViewer = useSceneStore((s) => s.updateViewer);
   const setOrthoCameraView = useSceneStore((s) => s.setOrthoCameraView);
   const resetOrthoCameraView = useSceneStore((s) => s.resetOrthoCameraView);
 
+  const [pip2DMode, setPip2DMode] = useState(false);
   const [sheetMetrics, setSheetMetrics] = useState<SheetGeometryMetrics | null>(null);
   const [perspSize, setPerspSize] = useState<{ width: number; height: number }>({
     width: 0,
@@ -904,10 +978,13 @@ export function ViewportWorkspace() {
   });
   const [perspCamTick, setPerspCamTick] = useState(0);
 
-  const handlePerspCameraReady = useCallback((cam: THREE.PerspectiveCamera) => {
-    perspCameraRef.current = cam;
-    setPerspCamTick((t) => t + 1);
-  }, []);
+  const handlePerspCameraReady = useCallback(
+    (cam: THREE.PerspectiveCamera | THREE.OrthographicCamera) => {
+      perspCameraRef.current = cam;
+      setPerspCamTick((t) => t + 1);
+    },
+    []
+  );
 
   const handlePerspSettle = useCallback(() => {
     setPerspCamTick((t) => t + 1);
@@ -917,7 +994,16 @@ export function ViewportWorkspace() {
     perspResetRef.current = fn;
   }, []);
 
-  // Keyboard shortcuts: G = Move, R = Rotate, V = Toggle Gizmo Target (Solid / Viewer SP)
+  const registerSnapIsometric = useCallback((fn: () => void) => {
+    snapIsometricRef.current = fn;
+  }, []);
+
+  const popToIsometric = useCallback(() => {
+    setPerspProjection('isometric');
+    snapIsometricRef.current?.();
+  }, [setPerspProjection]);
+
+  // Keyboard shortcuts: G = Move, R = Rotate, V = Toggle Solid/Viewer SP, I = Pop Isometric
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -930,11 +1016,13 @@ export function ViewportWorkspace() {
         setGizmoMode('rotate');
       } else if (k === 'v') {
         setTransformTarget(transformTarget === 'viewer' ? 'solid' : 'viewer');
+      } else if (k === 'i') {
+        popToIsometric();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setGizmoMode, setTransformTarget, transformTarget]);
+  }, [setGizmoMode, setTransformTarget, transformTarget, popToIsometric]);
 
   const measureLayout = useCallback(() => {
     const pEl = perspRef.current;
@@ -1017,6 +1105,7 @@ export function ViewportWorkspace() {
   }, [
     drafting.useExactVectorHLR,
     drafting.perspViewMode,
+    perspProjection,
     solids,
     sectionPlane,
     perspSize,
@@ -1188,11 +1277,20 @@ export function ViewportWorkspace() {
       topRef,
       pipRef,
       perspEl,
+      pip2DMode,
       onPerspCameraReady: handlePerspCameraReady,
       onPerspSettle: handlePerspSettle,
       registerPerspReset,
+      registerSnapIsometric,
     }),
-    [perspEl, handlePerspCameraReady, handlePerspSettle, registerPerspReset]
+    [
+      perspEl,
+      pip2DMode,
+      handlePerspCameraReady,
+      handlePerspSettle,
+      registerPerspReset,
+      registerSnapIsometric,
+    ]
   );
 
   const perspModeOptions: Array<{ mode: PerspViewMode; label: string }> = [
@@ -1200,6 +1298,15 @@ export function ViewportWorkspace() {
     { mode: 'shaded_hidden', label: 'Shaded + Hidden' },
     { mode: 'drafting_2d', label: '2D View' },
   ];
+
+  const headerTitle =
+    perspProjection === 'isometric'
+      ? drafting.perspViewMode === 'drafting_2d'
+        ? 'Isometric (2D HLR)'
+        : 'Isometric View'
+      : drafting.perspViewMode === 'drafting_2d'
+        ? 'Perspective (2D HLR)'
+        : '3D Perspective';
 
   return (
     <div className="relative flex-1 h-full overflow-hidden bg-slate-200">
@@ -1216,12 +1323,12 @@ export function ViewportWorkspace() {
 
       {/* Multi-Viewport Layout Overlay */}
       <div className="relative z-10 flex w-full h-full pointer-events-none">
-        {/* LEFT (~58%): 3D Perspective Viewport */}
+        {/* LEFT (~58%): 3D Perspective / Isometric Viewport */}
         <div
           ref={handlePerspRef}
           className="relative w-[58%] h-full border-r border-slate-300/90 pointer-events-auto"
         >
-          {/* SVG Overlay for Perspective BVH HLR & 2D View Labels */}
+          {/* SVG Overlay for Perspective / Isometric BVH HLR & 2D View Labels */}
           <PerspOverlay2D
             width={perspSize.width}
             height={perspSize.height}
@@ -1229,7 +1336,7 @@ export function ViewportWorkspace() {
             hlrResult={perspHlrResult}
           />
 
-          {/* Top-Left 3D Header, Gizmo Controls & 2D/Hidden View Switcher */}
+          {/* Top-Left 3D Header, Gizmo Controls, View Style & Isometric Switch */}
           <div
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
@@ -1239,13 +1346,15 @@ export function ViewportWorkspace() {
             <div className="flex items-center gap-2 rounded-md bg-white/92 backdrop-blur px-2.5 py-1 shadow-sm border border-slate-200/90">
               <span
                 className={`h-2 w-2 rounded-full ${
-                  drafting.perspViewMode === 'drafting_2d' ? 'bg-slate-900' : 'bg-sky-600'
+                  perspProjection === 'isometric'
+                    ? 'bg-emerald-600'
+                    : drafting.perspViewMode === 'drafting_2d'
+                      ? 'bg-slate-900'
+                      : 'bg-sky-600'
                 }`}
               />
               <span className="text-[11px] font-semibold tracking-wider uppercase text-slate-800">
-                {drafting.perspViewMode === 'drafting_2d'
-                  ? 'Perspective (2D HLR)'
-                  : '3D Perspective'}
+                {headerTitle}
               </span>
               {perspHlrResult && drafting.useExactVectorHLR && (
                 <span className="font-mono-num text-[9.5px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 py-0.5 rounded">
@@ -1323,17 +1432,45 @@ export function ViewportWorkspace() {
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={() => perspResetRef.current?.()}
-              title="Reset 3D perspective camera"
-              className="rounded-md bg-white/92 hover:bg-white border border-slate-200/90 px-2 py-1.5 text-[11px] font-medium text-slate-700 shadow-sm transition-colors"
-            >
-              Fit 3D
-            </button>
+            {/* Camera Projection: Persp | Isometric + Fit */}
+            <div className="flex items-center rounded-md bg-white/92 backdrop-blur p-0.5 shadow-sm border border-slate-200/90 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setPerspProjection('perspective')}
+                title="Switch to 3D Perspective camera"
+                className={`px-2 py-1 rounded font-medium transition-colors ${
+                  perspProjection === 'perspective'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Persp
+              </button>
+              <button
+                type="button"
+                onClick={popToIsometric}
+                title="Pop into true Isometric view (I)"
+                className={`px-2 py-1 rounded font-medium transition-colors ${
+                  perspProjection === 'isometric'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Isometric
+              </button>
+              <span className="mx-1 h-3.5 w-px bg-slate-200" />
+              <button
+                type="button"
+                onClick={() => perspResetRef.current?.()}
+                title="Frame visible solids in view"
+                className="px-2 py-1 rounded font-medium text-slate-700 hover:bg-slate-100 transition-colors"
+              >
+                Fit
+              </button>
+            </div>
           </div>
 
-          {/* Bottom-Left: Interactive True Pseudo-Viewer Picture-in-Picture */}
+          {/* Bottom-Left: Interactive True Pseudo-Viewer Picture-in-Picture (with Hidden Lines) */}
           {drafting.showTrueViewerPiP && (
             <div
               onPointerDown={handlePipPointerDown}
@@ -1347,9 +1484,26 @@ export function ViewportWorkspace() {
             >
               <div className="h-5 px-2 bg-slate-900/90 text-white flex items-center justify-between text-[10px] font-medium tracking-wide uppercase">
                 <span>Pseudo-Viewer POV</span>
-                <span className="font-mono-num text-sky-300">
-                  {viewer.mode === 'omnidirectional' ? '360° SP' : `${viewer.fovDeg}° FOV`}
-                </span>
+                <div
+                  className="flex items-center gap-1.5"
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPip2DMode((v) => !v)}
+                    title="Toggle flat 2D hidden-line style in Pseudo-Viewer POV"
+                    className={`px-1.5 py-0.2 rounded text-[9px] font-semibold transition-colors ${
+                      pip2DMode
+                        ? 'bg-sky-500 text-white'
+                        : 'bg-slate-700 text-slate-200 hover:bg-slate-600'
+                    }`}
+                  >
+                    2D
+                  </button>
+                  <span className="font-mono-num text-sky-300">
+                    {viewer.mode === 'omnidirectional' ? '360° SP' : `${viewer.fovDeg}° FOV`}
+                  </span>
+                </div>
               </div>
               <div ref={pipRef} className="flex-1 w-full" />
             </div>

@@ -86,6 +86,7 @@ export interface SceneStoreState extends SceneSnapshot {
   selectedSolidId: string | null;
   transformTarget: TransformTarget;
   gizmoMode: GizmoMode;
+  perspProjection: 'perspective' | 'isometric';
   activePresetId: string | null;
   orthoZoom: number;
   orthoPanX: number;
@@ -96,6 +97,7 @@ export interface SceneStoreState extends SceneSnapshot {
   selectSolid: (id: string | null) => void;
   setTransformTarget: (target: TransformTarget) => void;
   setGizmoMode: (mode: GizmoMode) => void;
+  setPerspProjection: (proj: 'perspective' | 'isometric') => void;
   addSolid: (kind: SolidKind) => void;
   duplicateSolid: (id: string) => void;
   removeSolid: (id: string) => void;
@@ -127,6 +129,7 @@ export const useSceneStore = create<SceneStoreState>()(
       selectedSolidId: initialCopy.solids[0]?.id ?? null,
       transformTarget: 'solid',
       gizmoMode: 'translate',
+      perspProjection: 'perspective',
       activePresetId: INITIAL_PRESET.id,
       orthoZoom: 1.0,
       orthoPanX: 0,
@@ -141,6 +144,7 @@ export const useSceneStore = create<SceneStoreState>()(
 
       setTransformTarget: (transformTarget) => set({ transformTarget }),
       setGizmoMode: (gizmoMode) => set({ gizmoMode }),
+      setPerspProjection: (perspProjection) => set({ perspProjection }),
 
       addSolid: (kind) =>
         set((state) => {

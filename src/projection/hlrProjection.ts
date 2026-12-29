@@ -403,7 +403,7 @@ export interface PerspectiveHLRResult {
 export function computeExactPerspectiveHLR(
   solids: SolidEntity[],
   sectionState: SectionPlaneState,
-  camera: THREE.PerspectiveCamera,
+  camera: THREE.PerspectiveCamera | THREE.OrthographicCamera,
   width: number,
   height: number
 ): PerspectiveHLRResult {
@@ -418,8 +418,11 @@ export function computeExactPerspectiveHLR(
   const vA = new THREE.Vector3();
   const vB = new THREE.Vector3();
   const vC = new THREE.Vector3();
-  const camPos = camera.position.clone();
   camera.updateMatrixWorld();
+  const camPos = camera.position.clone();
+  const isOrtho = (camera as THREE.OrthographicCamera).isOrthographicCamera === true;
+  const orthoViewDir = new THREE.Vector3();
+  camera.getWorldDirection(orthoViewDir);
 
   const projectPx = (wp: THREE.Vector3): [number, number, boolean] => {
     const p = wp.clone().project(camera);
@@ -482,7 +485,7 @@ export function computeExactPerspectiveHLR(
         .clone()
         .lerp(asset.meta.topCenterLocal, 0.5)
         .applyMatrix4(worldMat);
-      const pViewDir = solidCenter.sub(camPos).normalize();
+      const pViewDir = isOrtho ? orthoViewDir : solidCenter.sub(camPos).normalize();
       const pSil = computeCurvedSilhouetteSegments(asset.meta, worldMat, pViewDir);
       for (let i = 0; i + 5 < pSil.length; i += 6) {
         const p0 = new THREE.Vector3(pSil[i], pSil[i + 1], pSil[i + 2]);
@@ -559,9 +562,19 @@ export function computeExactPerspectiveHLR(
   const ray = new THREE.Ray();
   const dirTmp = new THREE.Vector3();
   const ptTmp = new THREE.Vector3();
+  const originTmp = new THREE.Vector3();
+  const orthoRayDist = 500;
 
   const isPointHidden = (p: THREE.Vector3): boolean => {
     if (!bvh) return false;
+    if (isOrtho) {
+      originTmp.copy(p).addScaledVector(orthoViewDir, -orthoRayDist);
+      ray.origin.copy(originTmp);
+      ray.direction.copy(orthoViewDir);
+      const hit = bvh.raycastFirst(ray, THREE.DoubleSide);
+      if (!hit) return false;
+      return hit.distance < orthoRayDist - 0.18;
+    }
     dirTmp.copy(p).sub(camPos);
     const dist = dirTmp.length();
     if (dist < 1e-4) return false;
