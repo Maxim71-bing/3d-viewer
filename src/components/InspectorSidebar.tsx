@@ -32,6 +32,7 @@ export function InspectorSidebar() {
   const sectionPlane = useSceneStore((s) => s.sectionPlane);
   const drafting = useSceneStore((s) => s.drafting);
   const transformTarget = useSceneStore((s) => s.transformTarget);
+  const gizmoMode = useSceneStore((s) => s.gizmoMode);
 
   const addSolid = useSceneStore((s) => s.addSolid);
   const duplicateSolid = useSceneStore((s) => s.duplicateSolid);
@@ -45,6 +46,7 @@ export function InspectorSidebar() {
   const updateSectionPlane = useSceneStore((s) => s.updateSectionPlane);
   const updateDrafting = useSceneStore((s) => s.updateDrafting);
   const setTransformTarget = useSceneStore((s) => s.setTransformTarget);
+  const setGizmoMode = useSceneStore((s) => s.setGizmoMode);
 
   const selectedSolid = solids.find((s) => s.id === selectedSolidId) ?? null;
 
@@ -431,28 +433,59 @@ export function InspectorSidebar() {
         {tab === 'viewer' && (
           <div className="space-y-4">
             <div className="rounded-lg bg-sky-50/70 border border-sky-200 p-2.5 text-[11px] text-sky-900 leading-relaxed">
-              Move the Station Point (SP) in 3D or via coordinates below. Every
-              viewport updates in real time to highlight directly visible,
-              self-shadowed, and cast-occluded regions.
+              Move or rotate the Station Point (SP) with the 3D mouse gizmo (G / R),
+              drag inside the Pseudo-Viewer POV window to aim, or enter exact coordinates below.
             </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                setTransformTarget(
-                  transformTarget === 'viewer' ? 'solid' : 'viewer'
-                )
-              }
-              className={`w-full py-1.5 px-3 rounded-md text-[11.5px] font-semibold border transition-colors ${
-                transformTarget === 'viewer'
-                  ? 'bg-sky-600 text-white border-sky-600'
-                  : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              {transformTarget === 'viewer'
-                ? 'Active: Dragging Station Point in 3D'
-                : 'Attach 3D Gizmo to Station Point'}
-            </button>
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setTransformTarget(
+                    transformTarget === 'viewer' ? 'solid' : 'viewer'
+                  )
+                }
+                className={`w-full py-1.5 px-3 rounded-md text-[11.5px] font-semibold border transition-colors ${
+                  transformTarget === 'viewer'
+                    ? 'bg-sky-600 text-white border-sky-600'
+                    : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                {transformTarget === 'viewer'
+                  ? 'Active: Controlling Viewer SP in 3D'
+                  : 'Attach 3D Mouse Gizmo to Viewer SP'}
+              </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTransformTarget('viewer');
+                    setGizmoMode('translate');
+                  }}
+                  className={`py-1 px-2 rounded-md border text-[11px] font-medium ${
+                    transformTarget === 'viewer' && gizmoMode === 'translate'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Move Viewer (G)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTransformTarget('viewer');
+                    setGizmoMode('rotate');
+                  }}
+                  className={`py-1 px-2 rounded-md border text-[11px] font-medium ${
+                    transformTarget === 'viewer' && gizmoMode === 'rotate'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Rotate Aim (R)
+                </button>
+              </div>
+            </div>
 
             {/* Viewer Mode */}
             <div>
@@ -531,9 +564,9 @@ export function InspectorSidebar() {
               />
             </div>
 
-            {/* Gaze Cone parameters */}
-            {viewer.mode === 'cone_fov' && (
-              <div className="space-y-2.5 border-t border-slate-200 pt-3">
+            {/* Aim Target & Gaze Cone parameters */}
+            <div className="space-y-2.5 border-t border-slate-200 pt-3">
+              {viewer.mode === 'cone_fov' && (
                 <ParamSlider
                   label="Cone FOV"
                   value={viewer.fovDeg}
@@ -543,40 +576,40 @@ export function InspectorSidebar() {
                   unit="°"
                   onChange={(fovDeg) => updateViewer({ fovDeg })}
                 />
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
-                  Aim Target
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <CompactNumInput
-                    label="Aim X"
-                    value={viewer.target[0]}
-                    onChange={(x) =>
-                      updateViewer({
-                        target: [x, viewer.target[1], viewer.target[2]],
-                      })
-                    }
-                  />
-                  <CompactNumInput
-                    label="Aim Y"
-                    value={viewer.target[1]}
-                    onChange={(y) =>
-                      updateViewer({
-                        target: [viewer.target[0], y, viewer.target[2]],
-                      })
-                    }
-                  />
-                  <CompactNumInput
-                    label="Aim Z"
-                    value={viewer.target[2]}
-                    onChange={(z) =>
-                      updateViewer({
-                        target: [viewer.target[0], viewer.target[1], z],
-                      })
-                    }
-                  />
-                </div>
+              )}
+              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                Viewer Aim Target
               </div>
-            )}
+              <div className="grid grid-cols-3 gap-1.5">
+                <CompactNumInput
+                  label="Aim X"
+                  value={viewer.target[0]}
+                  onChange={(x) =>
+                    updateViewer({
+                      target: [x, viewer.target[1], viewer.target[2]],
+                    })
+                  }
+                />
+                <CompactNumInput
+                  label="Aim Y"
+                  value={viewer.target[1]}
+                  onChange={(y) =>
+                    updateViewer({
+                      target: [viewer.target[0], y, viewer.target[2]],
+                    })
+                  }
+                />
+                <CompactNumInput
+                  label="Aim Z"
+                  value={viewer.target[2]}
+                  onChange={(z) =>
+                    updateViewer({
+                      target: [viewer.target[0], viewer.target[1], z],
+                    })
+                  }
+                />
+              </div>
+            </div>
 
             {/* Highlight Style & Sight Rays */}
             <div className="space-y-2.5 border-t border-slate-200 pt-3">

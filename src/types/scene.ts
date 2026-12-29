@@ -49,6 +49,8 @@ export interface SectionPlaneState {
   flip: boolean;       // Flip which half is kept
 }
 
+export type PerspViewMode = 'shaded' | 'shaded_hidden' | 'drafting_2d';
+
 export interface DraftingSettings {
   showLabels: boolean;
   showProjectors: boolean;
@@ -59,6 +61,7 @@ export interface DraftingSettings {
   showHPPlane: boolean;
   showVPPlane: boolean;
   showGrid: boolean;
+  perspViewMode: PerspViewMode;
 }
 
 export type TransformTarget = 'solid' | 'viewer' | 'none';

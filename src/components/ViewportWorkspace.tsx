@@ -5,7 +5,13 @@ import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { buildSolidAsset, disposeSolidAsset } from '../geometry/parametricSolids';
 import { computeSectionSlice, resolveSectionPlane } from '../geometry/sectionSlicer';
-import { computeExactDualHLR, buildSolidWorldMatrix, type DualHLRResult } from '../projection/hlrProjection';
+import {
+  buildSolidWorldMatrix,
+  computeExactDualHLR,
+  computeExactPerspectiveHLR,
+  type DualHLRResult,
+  type PerspectiveHLRResult,
+} from '../projection/hlrProjection';
 import {
   CUBE_DIRECTIONS,
   CUBE_UPS,
@@ -13,7 +19,13 @@ import {
   VIEWER_MAX_DIST,
 } from '../shaders/visibilityShader';
 import { useSceneStore } from '../store/useSceneStore';
-import { DraftingOverlay2D, ORTHO_BASE_HALF_HEIGHT, type SheetGeometryMetrics } from './DraftingOverlay2D';
+import type { PerspViewMode } from '../types/scene';
+import {
+  DraftingOverlay2D,
+  ORTHO_BASE_HALF_HEIGHT,
+  type SheetGeometryMetrics,
+} from './DraftingOverlay2D';
+import { PerspOverlay2D } from './PerspOverlay2D';
 import { SolidSceneObject } from './SolidSceneObject';
 
 interface ViewportRefs {
@@ -21,10 +33,14 @@ interface ViewportRefs {
   frontRef: React.RefObject<HTMLDivElement | null>;
   topRef: React.RefObject<HTMLDivElement | null>;
   pipRef: React.RefObject<HTMLDivElement | null>;
+  perspEl: HTMLDivElement | null;
+  onPerspCameraReady: (cam: THREE.PerspectiveCamera) => void;
+  onPerspSettle: () => void;
+  registerPerspReset: (fn: () => void) => void;
 }
 
 function SceneController({ refs }: { refs: ViewportRefs }) {
-  const { gl, scene, camera, setEvents } = useThree();
+  const { gl, scene, camera, events, setEvents } = useThree();
 
   const solids = useSceneStore((s) => s.solids);
   const viewer = useSceneStore((s) => s.viewer);
@@ -44,32 +60,47 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
 
   const orbitRef = useRef<OrbitControlsImpl | null>(null);
   const helpersGroupRef = useRef<THREE.Group>(null);
+  const perspGridPlanesRef = useRef<THREE.Group>(null);
   const transformWrapperRef = useRef<THREE.Group>(null);
   const viewerGizmoRef = useRef<THREE.Group>(null);
   const sectionCapGroupRef = useRef<THREE.Group>(null);
+  const isGizmoDraggingRef = useRef(false);
 
   const solidGroupsRef = useRef<Map<string, THREE.Group>>(new Map());
   const solidMaterialsRef = useRef<Map<string, THREE.ShaderMaterial>>(new Map());
-  const silhouetteUpdatersRef = useRef<Map<string, (viewDir: THREE.Vector3) => void>>(new Map());
+  const silhouetteUpdatersRef = useRef<
+    Map<string, (viewDir: THREE.Vector3, camPos?: THREE.Vector3) => void>
+  >(new Map());
   const edgeTogglesRef = useRef<
     Map<string, (show2DEdges: boolean, showHidden: boolean, zoom: number) => void>
   >(new Map());
 
   const [gizmoObj, setGizmoObj] = useState<THREE.Object3D | null>(null);
 
-  // Scope R3F pointer raycasting strictly to the 3D perspective pane rect
   useEffect(() => {
+    refs.onPerspCameraReady(camera as THREE.PerspectiveCamera);
+  }, [camera, refs]);
+
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
+
+  // Connect R3F pointer events & raycasting directly to the 3D perspective pane element
+  useEffect(() => {
+    const el = refs.perspEl;
+    if (!el) return;
+    eventsRef.current.disconnect?.();
+    eventsRef.current.connect?.(el);
     setEvents({
       compute: (event, state) => {
-        const rect = refs.perspRef.current?.getBoundingClientRect();
-        if (!rect || rect.width <= 0 || rect.height <= 0) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
         const x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
         const y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
         state.pointer.set(x, y);
         state.raycaster.setFromCamera(state.pointer, state.camera);
       },
     });
-  }, [setEvents, refs.perspRef]);
+  }, [setEvents, refs.perspEl]);
 
   const registerGroupRef = useCallback((id: string, group: THREE.Group | null) => {
     if (group) solidGroupsRef.current.set(id, group);
@@ -82,7 +113,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
   }, []);
 
   const registerSilhouetteUpdater = useCallback(
-    (id: string, fn: ((viewDir: THREE.Vector3) => void) | null) => {
+    (id: string, fn: ((viewDir: THREE.Vector3, camPos?: THREE.Vector3) => void) | null) => {
       if (fn) silhouetteUpdatersRef.current.set(id, fn);
       else silhouetteUpdatersRef.current.delete(id);
     },
@@ -99,6 +130,19 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     },
     []
   );
+
+  // Keep viewerGizmoRef position & orientation synced with store when not actively dragging it
+  useEffect(() => {
+    const g = viewerGizmoRef.current;
+    if (!g || isGizmoDraggingRef.current) return;
+    const vPos = new THREE.Vector3(...viewer.position);
+    const vTarget = new THREE.Vector3(...viewer.target);
+    g.position.copy(vPos);
+    if (vPos.distanceToSquared(vTarget) > 1e-4) {
+      const m = new THREE.Matrix4().lookAt(vPos, vTarget, new THREE.Vector3(0, 1, 0));
+      g.quaternion.setFromRotationMatrix(m);
+    }
+  }, [viewer.position, viewer.target]);
 
   // Sync TransformControls target object whenever selection or transformTarget changes
   useEffect(() => {
@@ -210,8 +254,8 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     };
   }, [sightRaysGeo]);
 
-  // Gaze cone wireframe helper for cone_fov mode
-  const gazeConeGeo = useMemo(() => {
+  // Local gaze cone wireframe attached inside viewerGizmoRef (pointing along local -Z)
+  const localGazeConeGeo = useMemo(() => {
     const g = new THREE.BufferGeometry();
     if (viewer.mode !== 'cone_fov') {
       g.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
@@ -219,14 +263,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     }
     const vp = new THREE.Vector3(...viewer.position);
     const vt = new THREE.Vector3(...viewer.target);
-    const dir = vt.clone().sub(vp);
-    const dist = Math.max(30, Math.min(180, dir.length()));
-    if (dir.lengthSq() < 1e-5) dir.set(0, -0.3, -1);
-    dir.normalize();
-
-    const ref = Math.abs(dir.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
-    const u = new THREE.Vector3().crossVectors(ref, dir).normalize();
-    const v = new THREE.Vector3().crossVectors(dir, u).normalize();
+    const dist = Math.max(30, Math.min(180, vp.distanceTo(vt)));
     const radius = dist * Math.tan(THREE.MathUtils.degToRad(viewer.fovDeg * 0.5));
 
     const pts: number[] = [];
@@ -234,19 +271,13 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     for (let i = 0; i < segs; i++) {
       const a0 = (i * 2 * Math.PI) / segs;
       const a1 = ((i + 1) * 2 * Math.PI) / segs;
-      const p0 = vp
-        .clone()
-        .addScaledVector(dir, dist)
-        .addScaledVector(u, radius * Math.cos(a0))
-        .addScaledVector(v, radius * Math.sin(a0));
-      const p1 = vp
-        .clone()
-        .addScaledVector(dir, dist)
-        .addScaledVector(u, radius * Math.cos(a1))
-        .addScaledVector(v, radius * Math.sin(a1));
-      pts.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
+      const x0 = radius * Math.cos(a0);
+      const y0 = radius * Math.sin(a0);
+      const x1 = radius * Math.cos(a1);
+      const y1 = radius * Math.sin(a1);
+      pts.push(x0, y0, -dist, x1, y1, -dist);
       if (i % 6 === 0) {
-        pts.push(vp.x, vp.y, vp.z, p0.x, p0.y, p0.z);
+        pts.push(0, 0, 0, x0, y0, -dist);
       }
     }
     g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
@@ -255,13 +286,16 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
 
   useEffect(() => {
     return () => {
-      gazeConeGeo.dispose();
+      localGazeConeGeo.dispose();
     };
-  }, [gazeConeGeo]);
+  }, [localGazeConeGeo]);
 
   // Helper vectors reused every frame
   const lookTargetTmp = useMemo(() => new THREE.Vector3(), []);
   const viewDirTmp = useMemo(() => new THREE.Vector3(), []);
+  const liveViewerPosTmp = useMemo(() => new THREE.Vector3(), []);
+  const liveViewerTargetTmp = useMemo(() => new THREE.Vector3(), []);
+  const liveForwardTmp = useMemo(() => new THREE.Vector3(), []);
 
   // Main Two-Pass + Multi-Viewport Scissor Render Loop (priority 1 takes over rendering)
   useFrame(() => {
@@ -274,8 +308,36 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     if (!perspRect || canvasRect.width < 10 || canvasRect.height < 10) return;
 
     const sec = resolveSectionPlane(sectionPlane);
-    const vPos = new THREE.Vector3(...viewer.position);
-    const vTarget = new THREE.Vector3(...viewer.target);
+
+    // Resolve live viewer pose (uses live gizmo transform while dragging for 60fps updates!)
+    const storedPos = new THREE.Vector3(...viewer.position);
+    const storedTarget = new THREE.Vector3(...viewer.target);
+    const aimDist = Math.max(20, storedPos.distanceTo(storedTarget));
+
+    if (
+      isGizmoDraggingRef.current &&
+      transformTarget === 'viewer' &&
+      viewerGizmoRef.current
+    ) {
+      liveViewerPosTmp.copy(viewerGizmoRef.current.position);
+      if (gizmoMode === 'rotate') {
+        liveForwardTmp
+          .set(0, 0, -1)
+          .applyQuaternion(viewerGizmoRef.current.quaternion)
+          .normalize();
+        liveViewerTargetTmp
+          .copy(liveViewerPosTmp)
+          .addScaledVector(liveForwardTmp, aimDist);
+      } else {
+        liveViewerTargetTmp.copy(storedTarget);
+      }
+    } else {
+      liveViewerPosTmp.copy(storedPos);
+      liveViewerTargetTmp.copy(storedTarget);
+    }
+
+    const vPos = liveViewerPosTmp;
+    const vTarget = liveViewerTargetTmp;
     const vDir = vTarget.clone().sub(vPos);
     if (vDir.lengthSq() < 1e-6) vDir.set(0, -0.3, -1);
     vDir.normalize();
@@ -375,22 +437,37 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
         perspCam.aspect = nextAspect;
         perspCam.updateProjectionMatrix();
       }
+      const is2DMode = drafting.perspViewMode === 'drafting_2d';
+      const showHiddenInPersp =
+        drafting.showHiddenEdges &&
+        (drafting.perspViewMode === 'shaded_hidden' || is2DMode);
+      const drawPerspWebGLEdges = !drafting.useExactVectorHLR;
+
       if (helpersGroupRef.current) helpersGroupRef.current.visible = prevHelpersVis;
+      if (perspGridPlanesRef.current) perspGridPlanesRef.current.visible = !is2DMode;
       if (transformWrapperRef.current) transformWrapperRef.current.visible = prevTransformVis;
+
       for (const mat of solidMaterialsRef.current.values()) {
-        mat.uniforms.uIsDraftingFlat.value = 0.0;
+        mat.uniforms.uIsDraftingFlat.value = is2DMode ? 1.0 : 0.0;
       }
-      // Show subtle solid edges in 3D too for crisp polygonal reading
+
+      const camDistScale =
+        220 /
+        Math.max(
+          45,
+          perspCam.position.distanceTo(orbitRef.current?.target ?? new THREE.Vector3(0, 26, 52))
+        );
       for (const toggle of edgeTogglesRef.current.values()) {
-        toggle(true, false, 1.0);
+        toggle(drawPerspWebGLEdges, showHiddenInPersp, camDistScale);
       }
+
       perspCam.getWorldDirection(viewDirTmp);
       for (const updater of silhouetteUpdatersRef.current.values()) {
-        updater(viewDirTmp);
+        updater(viewDirTmp, perspCam.position);
       }
 
       setScissorRect(perspRect);
-      gl.setClearColor('#e7edf4', 1);
+      gl.setClearColor(is2DMode ? '#fafbfd' : '#e7edf4', 1);
       gl.clear(true, true, true);
       gl.render(scene, perspCam);
     }
@@ -490,7 +567,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       }
       pass1.pipCam.getWorldDirection(viewDirTmp);
       for (const updater of silhouetteUpdatersRef.current.values()) {
-        updater(viewDirTmp);
+        updater(viewDirTmp, pass1.pipCam.position);
       }
 
       setScissorRect(pipRect);
@@ -501,6 +578,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
 
     // Restore visibility for pointer raycasting between frames
     if (helpersGroupRef.current) helpersGroupRef.current.visible = prevHelpersVis;
+    if (perspGridPlanesRef.current) perspGridPlanesRef.current.visible = true;
     if (transformWrapperRef.current) transformWrapperRef.current.visible = prevTransformVis;
     gl.setScissorTest(false);
   }, 1);
@@ -511,13 +589,30 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     if (!gizmoObj) return;
     if (transformTarget === 'viewer') {
       const p = gizmoObj.position;
-      updateViewer({
-        position: [
-          Math.round(p.x * 10) / 10,
-          Math.round(p.y * 10) / 10,
-          Math.round(p.z * 10) / 10,
-        ],
-      });
+      const nextPos: [number, number, number] = [
+        Math.round(p.x * 10) / 10,
+        Math.round(p.y * 10) / 10,
+        Math.round(p.z * 10) / 10,
+      ];
+      if (gizmoMode === 'rotate') {
+        const storedPos = new THREE.Vector3(...viewer.position);
+        const storedTarget = new THREE.Vector3(...viewer.target);
+        const dist = Math.max(20, storedPos.distanceTo(storedTarget));
+        const forward = new THREE.Vector3(0, 0, -1)
+          .applyQuaternion(gizmoObj.quaternion)
+          .normalize();
+        const nextTargetVec = p.clone().addScaledVector(forward, dist);
+        updateViewer({
+          position: nextPos,
+          target: [
+            Math.round(nextTargetVec.x * 10) / 10,
+            Math.round(nextTargetVec.y * 10) / 10,
+            Math.round(nextTargetVec.z * 10) / 10,
+          ],
+        });
+      } else {
+        updateViewer({ position: nextPos });
+      }
     } else if (transformTarget === 'solid' && selectedSolidId) {
       const p = gizmoObj.position;
       const e = new THREE.Euler().setFromQuaternion(gizmoObj.quaternion, 'YXZ');
@@ -534,17 +629,62 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
         ],
       });
     }
+    refs.onPerspSettle();
   };
+
+  const orbitInitializedRef = useRef(false);
+  useEffect(() => {
+    if (orbitRef.current && !orbitInitializedRef.current) {
+      orbitRef.current.target.set(0, 26, 52);
+      orbitRef.current.update();
+      orbitInitializedRef.current = true;
+    }
+  }, [refs.perspEl]);
+
+  useEffect(() => {
+    refs.registerPerspReset(() => {
+      const perspCam = camera as THREE.PerspectiveCamera;
+      const box = new THREE.Box3();
+      for (const grp of solidGroupsRef.current.values()) {
+        if (grp.visible) {
+          grp.updateMatrixWorld(true);
+          box.expandByObject(grp);
+        }
+      }
+      if (box.isEmpty()) {
+        perspCam.position.set(148, 122, 188);
+        if (orbitRef.current) {
+          orbitRef.current.target.set(0, 26, 52);
+          orbitRef.current.update();
+        }
+      } else {
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
+        const radius = Math.max(45, size.length() * 0.55);
+        const dir = new THREE.Vector3(148, 96, 136).normalize();
+        const dist = radius / Math.tan(THREE.MathUtils.degToRad(perspCam.fov * 0.5)) * 1.35;
+        perspCam.position.copy(center).addScaledVector(dir, dist);
+        if (orbitRef.current) {
+          orbitRef.current.target.copy(center);
+          orbitRef.current.update();
+        }
+      }
+      refs.onPerspSettle();
+    });
+  }, [camera, refs]);
 
   return (
     <>
-      <OrbitControls
-        makeDefault
-        ref={orbitRef}
-        enableDamping
-        dampingFactor={0.08}
-        target={[0, 26, 52]}
-      />
+      {refs.perspEl && (
+        <OrbitControls
+          makeDefault
+          ref={orbitRef}
+          domElement={refs.perspEl}
+          enableDamping
+          dampingFactor={0.08}
+          onEnd={() => refs.onPerspSettle()}
+        />
+      )}
 
       {/* All Parametric Solids */}
       {solids.map((solid) => (
@@ -582,37 +722,39 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
 
       {/* 3D-Only Helpers: Reference Planes (HP/VP), mm Grid, XY Axis, Viewer Gizmo, Sight Rays */}
       <group ref={helpersGroupRef}>
-        {drafting.showGrid && (
-          <gridHelper args={[320, 32, '#94a3b8', '#cbd5e1']} position={[0, 0.02, 80]} />
-        )}
+        <group ref={perspGridPlanesRef}>
+          {drafting.showGrid && (
+            <gridHelper args={[320, 32, '#94a3b8', '#cbd5e1']} position={[0, 0.02, 80]} />
+          )}
 
-        {/* Horizontal Plane (HP: Y = 0, Z >= 0) */}
-        {drafting.showHPPlane && (
-          <mesh position={[0, 0, 80]} rotation={[-Math.PI / 2, 0, 0]}>
-            <planeGeometry args={[320, 160]} />
-            <meshBasicMaterial
-              color="#0284c7"
-              transparent
-              opacity={0.08}
-              side={THREE.DoubleSide}
-              depthWrite={false}
-            />
-          </mesh>
-        )}
+          {/* Horizontal Plane (HP: Y = 0, Z >= 0) */}
+          {drafting.showHPPlane && (
+            <mesh position={[0, 0, 80]} rotation={[-Math.PI / 2, 0, 0]}>
+              <planeGeometry args={[320, 160]} />
+              <meshBasicMaterial
+                color="#0284c7"
+                transparent
+                opacity={0.08}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            </mesh>
+          )}
 
-        {/* Vertical Plane (VP: Z = 0, Y >= 0) */}
-        {drafting.showVPPlane && (
-          <mesh position={[0, 75, 0]}>
-            <planeGeometry args={[320, 150]} />
-            <meshBasicMaterial
-              color="#0f766e"
-              transparent
-              opacity={0.08}
-              side={THREE.DoubleSide}
-              depthWrite={false}
-            />
-          </mesh>
-        )}
+          {/* Vertical Plane (VP: Z = 0, Y >= 0) */}
+          {drafting.showVPPlane && (
+            <mesh position={[0, 75, 0]}>
+              <planeGeometry args={[320, 150]} />
+              <meshBasicMaterial
+                color="#0f766e"
+                transparent
+                opacity={0.08}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            </mesh>
+          )}
+        </group>
 
         {/* 3D Reference Line X-Y along +X axis (Y = 0, Z = 0) */}
         <lineSegments>
@@ -647,7 +789,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
           </group>
         )}
 
-        {/* Draggable Virtual Pseudo-Viewer ("Eye / Station Point") Gizmo */}
+        {/* Draggable & Rotatable Virtual Pseudo-Viewer ("Eye / Station Point") Gizmo */}
         <group
           ref={viewerGizmoRef}
           position={viewer.position}
@@ -671,14 +813,21 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
               opacity={0.45}
             />
           </mesh>
+          {/* Directional Eye/Camera Sight Pyramid pointing toward local -Z */}
+          <mesh position={[0, 0, -10]} rotation={[Math.PI / 2, Math.PI / 4, 0]}>
+            <coneGeometry args={[5.5, 11, 4]} />
+            <meshBasicMaterial
+              color={transformTarget === 'viewer' ? '#0284c7' : '#334155'}
+              wireframe
+            />
+          </mesh>
+          {/* Gaze Cone Wireframe (cone_fov mode) */}
+          {viewer.mode === 'cone_fov' && (
+            <lineSegments geometry={localGazeConeGeo}>
+              <lineBasicMaterial color="#0284c7" transparent opacity={0.55} />
+            </lineSegments>
+          )}
         </group>
-
-        {/* Gaze Cone Wireframe (cone_fov mode) */}
-        {viewer.mode === 'cone_fov' && (
-          <lineSegments geometry={gazeConeGeo}>
-            <lineBasicMaterial color="#0284c7" transparent opacity={0.55} />
-          </lineSegments>
-        )}
 
         {/* Sight Rays to Selected Solid Vertices */}
         {viewer.showSightRays && (
@@ -688,18 +837,22 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
         )}
       </group>
 
-      {/* TransformControls Gizmo (Active in 3D Perspective Viewport only) */}
+      {/* TransformControls Gizmo (Active in 3D Perspective Viewport for BOTH Solid & Viewer) */}
       <group ref={transformWrapperRef}>
-        {gizmoObj && (
+        {gizmoObj && refs.perspEl && (
           <TransformControls
             object={gizmoObj}
-            mode={transformTarget === 'viewer' ? 'translate' : gizmoMode}
-            size={0.75}
+            domElement={refs.perspEl}
+            mode={gizmoMode}
+            space={transformTarget === 'viewer' && gizmoMode === 'rotate' ? 'local' : 'world'}
+            size={0.95}
             onMouseDown={() => {
+              isGizmoDraggingRef.current = true;
               if (orbitRef.current) orbitRef.current.enabled = false;
               useSceneStore.temporal.getState().pause();
             }}
             onMouseUp={() => {
+              isGizmoDraggingRef.current = false;
               if (orbitRef.current) orbitRef.current.enabled = true;
               useSceneStore.temporal.getState().resume();
               commitTransform();
@@ -712,11 +865,19 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
 }
 
 export function ViewportWorkspace() {
-  const perspRef = useRef<HTMLDivElement>(null);
+  const perspRef = useRef<HTMLDivElement | null>(null);
+  const [perspEl, setPerspEl] = useState<HTMLDivElement | null>(null);
   const frontRef = useRef<HTMLDivElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
   const pipRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
+  const perspCameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const perspResetRef = useRef<(() => void) | null>(null);
+
+  const handlePerspRef = useCallback((el: HTMLDivElement | null) => {
+    perspRef.current = el;
+    setPerspEl(el);
+  }, []);
 
   const solids = useSceneStore((s) => s.solids);
   const viewer = useSceneStore((s) => s.viewer);
@@ -731,12 +892,63 @@ export function ViewportWorkspace() {
 
   const setTransformTarget = useSceneStore((s) => s.setTransformTarget);
   const setGizmoMode = useSceneStore((s) => s.setGizmoMode);
+  const updateDrafting = useSceneStore((s) => s.updateDrafting);
+  const updateViewer = useSceneStore((s) => s.updateViewer);
   const setOrthoCameraView = useSceneStore((s) => s.setOrthoCameraView);
   const resetOrthoCameraView = useSceneStore((s) => s.resetOrthoCameraView);
 
   const [sheetMetrics, setSheetMetrics] = useState<SheetGeometryMetrics | null>(null);
+  const [perspSize, setPerspSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [perspCamTick, setPerspCamTick] = useState(0);
 
-  const measureSheet = useCallback(() => {
+  const handlePerspCameraReady = useCallback((cam: THREE.PerspectiveCamera) => {
+    perspCameraRef.current = cam;
+    setPerspCamTick((t) => t + 1);
+  }, []);
+
+  const handlePerspSettle = useCallback(() => {
+    setPerspCamTick((t) => t + 1);
+  }, []);
+
+  const registerPerspReset = useCallback((fn: () => void) => {
+    perspResetRef.current = fn;
+  }, []);
+
+  // Keyboard shortcuts: G = Move, R = Rotate, V = Toggle Gizmo Target (Solid / Viewer SP)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const k = e.key.toLowerCase();
+      if (k === 'g') {
+        setGizmoMode('translate');
+      } else if (k === 'r') {
+        setGizmoMode('rotate');
+      } else if (k === 'v') {
+        setTransformTarget(transformTarget === 'viewer' ? 'solid' : 'viewer');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setGizmoMode, setTransformTarget, transformTarget]);
+
+  const measureLayout = useCallback(() => {
+    const pEl = perspRef.current;
+    if (pEl) {
+      const pR = pEl.getBoundingClientRect();
+      if (pR.width > 10 && pR.height > 10) {
+        setPerspSize((prev) =>
+          Math.abs(prev.width - pR.width) < 1 && Math.abs(prev.height - pR.height) < 1
+            ? prev
+            : { width: pR.width, height: pR.height }
+        );
+      }
+    }
+
     const sEl = sheetRef.current;
     const fEl = frontRef.current;
     const tEl = topRef.current;
@@ -768,23 +980,48 @@ export function ViewportWorkspace() {
   }, []);
 
   useEffect(() => {
-    measureSheet();
-    const ro = new ResizeObserver(measureSheet);
+    measureLayout();
+    const ro = new ResizeObserver(measureLayout);
+    if (perspRef.current) ro.observe(perspRef.current);
     if (sheetRef.current) ro.observe(sheetRef.current);
     if (frontRef.current) ro.observe(frontRef.current);
     if (topRef.current) ro.observe(topRef.current);
-    window.addEventListener('resize', measureSheet);
+    window.addEventListener('resize', measureLayout);
     return () => {
       ro.disconnect();
-      window.removeEventListener('resize', measureSheet);
+      window.removeEventListener('resize', measureLayout);
     };
-  }, [measureSheet]);
+  }, [measureLayout]);
 
-  // Exact BVH HLR computation when Exact Vector Mode is enabled
+  // Exact BVH HLR computation for Front & Top Views
   const hlrResult: DualHLRResult | null = useMemo(() => {
     if (!drafting.useExactVectorHLR) return null;
     return computeExactDualHLR(solids, sectionPlane);
   }, [drafting.useExactVectorHLR, solids, sectionPlane]);
+
+  // Exact BVH HLR & vertex labels for Perspective View when in 2D View or BVH HLR mode
+  const perspHlrResult: PerspectiveHLRResult | null = useMemo(() => {
+    const cam = perspCameraRef.current;
+    const needsOverlay =
+      drafting.useExactVectorHLR || drafting.perspViewMode === 'drafting_2d';
+    if (!needsOverlay || !cam || perspSize.width < 10 || perspSize.height < 10) {
+      return null;
+    }
+    return computeExactPerspectiveHLR(
+      solids,
+      sectionPlane,
+      cam,
+      perspSize.width,
+      perspSize.height
+    );
+  }, [
+    drafting.useExactVectorHLR,
+    drafting.perspViewMode,
+    solids,
+    sectionPlane,
+    perspSize,
+    perspCamTick,
+  ]);
 
   // Synchronized 2D pan/zoom handlers for Front View & Top View
   const dragRef = useRef<{
@@ -843,6 +1080,127 @@ export function ViewportWorkspace() {
     dragRef.current = null;
   }, []);
 
+  // Direct Mouse Aim / Orbit inside Pseudo-Viewer POV PiP
+  const pipDragRef = useRef<{
+    mode: 'aim' | 'orbit';
+    lastX: number;
+    lastY: number;
+  } | null>(null);
+
+  const handlePipPointerDown = useCallback((e: React.PointerEvent) => {
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const mode = e.shiftKey || e.button === 2 ? 'orbit' : 'aim';
+    pipDragRef.current = { mode, lastX: e.clientX, lastY: e.clientY };
+    useSceneStore.temporal.getState().pause();
+  }, []);
+
+  const handlePipPointerMove = useCallback(
+    (e: React.PointerEvent) => {
+      if (!pipDragRef.current) return;
+      e.stopPropagation();
+      const dx = e.clientX - pipDragRef.current.lastX;
+      const dy = e.clientY - pipDragRef.current.lastY;
+      pipDragRef.current.lastX = e.clientX;
+      pipDragRef.current.lastY = e.clientY;
+
+      const vPos = new THREE.Vector3(...viewer.position);
+      const vTarget = new THREE.Vector3(...viewer.target);
+
+      if (pipDragRef.current.mode === 'aim') {
+        const offset = vTarget.clone().sub(vPos);
+        if (offset.lengthSq() < 1e-4) offset.set(0, -10, -40);
+        const sph = new THREE.Spherical().setFromVector3(offset);
+        sph.theta -= dx * 0.008;
+        sph.phi = THREE.MathUtils.clamp(sph.phi - dy * 0.008, 0.08, Math.PI - 0.08);
+        offset.setFromSpherical(sph);
+        const nextTarget = vPos.clone().add(offset);
+        updateViewer({
+          target: [
+            Math.round(nextTarget.x * 10) / 10,
+            Math.round(nextTarget.y * 10) / 10,
+            Math.round(nextTarget.z * 10) / 10,
+          ],
+        });
+      } else {
+        const offset = vPos.clone().sub(vTarget);
+        if (offset.lengthSq() < 1e-4) offset.set(40, 40, 40);
+        const sph = new THREE.Spherical().setFromVector3(offset);
+        sph.theta -= dx * 0.008;
+        sph.phi = THREE.MathUtils.clamp(sph.phi - dy * 0.008, 0.08, Math.PI - 0.08);
+        offset.setFromSpherical(sph);
+        const nextPos = vTarget.clone().add(offset);
+        updateViewer({
+          position: [
+            Math.round(nextPos.x * 10) / 10,
+            Math.round(nextPos.y * 10) / 10,
+            Math.round(nextPos.z * 10) / 10,
+          ],
+        });
+      }
+    },
+    [viewer.position, viewer.target, updateViewer]
+  );
+
+  const handlePipPointerUp = useCallback((e: React.PointerEvent) => {
+    if (!pipDragRef.current) return;
+    e.stopPropagation();
+    pipDragRef.current = null;
+    useSceneStore.temporal.getState().resume();
+  }, []);
+
+  const handlePipWheel = useCallback(
+    (e: React.WheelEvent) => {
+      e.stopPropagation();
+      if (viewer.mode === 'cone_fov') {
+        const nextFov = THREE.MathUtils.clamp(
+          viewer.fovDeg + (e.deltaY > 0 ? 3 : -3),
+          20,
+          110
+        );
+        updateViewer({ fovDeg: nextFov });
+      } else {
+        const vPos = new THREE.Vector3(...viewer.position);
+        const vTarget = new THREE.Vector3(...viewer.target);
+        const dir = vPos.clone().sub(vTarget);
+        const dist = dir.length();
+        if (dist > 1e-3) {
+          const nextDist = THREE.MathUtils.clamp(dist + (e.deltaY > 0 ? 8 : -8), 25, 340);
+          dir.normalize().multiplyScalar(nextDist);
+          const nextPos = vTarget.add(dir);
+          updateViewer({
+            position: [
+              Math.round(nextPos.x * 10) / 10,
+              Math.round(nextPos.y * 10) / 10,
+              Math.round(nextPos.z * 10) / 10,
+            ],
+          });
+        }
+      }
+    },
+    [viewer.mode, viewer.fovDeg, viewer.position, viewer.target, updateViewer]
+  );
+
+  const sceneControllerRefs = useMemo<ViewportRefs>(
+    () => ({
+      perspRef,
+      frontRef,
+      topRef,
+      pipRef,
+      perspEl,
+      onPerspCameraReady: handlePerspCameraReady,
+      onPerspSettle: handlePerspSettle,
+      registerPerspReset,
+    }),
+    [perspEl, handlePerspCameraReady, handlePerspSettle, registerPerspReset]
+  );
+
+  const perspModeOptions: Array<{ mode: PerspViewMode; label: string }> = [
+    { mode: 'shaded', label: '3D Shaded' },
+    { mode: 'shaded_hidden', label: 'Shaded + Hidden' },
+    { mode: 'drafting_2d', label: '2D View' },
+  ];
+
   return (
     <div className="relative flex-1 h-full overflow-hidden bg-slate-200">
       {/* Shared Single WebGL Context */}
@@ -852,9 +1210,7 @@ export function ViewportWorkspace() {
           camera={{ fov: 42, near: 0.5, far: 2000, position: [148, 122, 188] }}
           gl={{ antialias: true, stencil: true, powerPreference: 'high-performance' }}
         >
-          <SceneController
-            refs={{ perspRef, frontRef, topRef, pipRef }}
-          />
+          <SceneController refs={sceneControllerRefs} />
         </Canvas>
       </div>
 
@@ -862,19 +1218,44 @@ export function ViewportWorkspace() {
       <div className="relative z-10 flex w-full h-full pointer-events-none">
         {/* LEFT (~58%): 3D Perspective Viewport */}
         <div
-          ref={perspRef}
-          className="relative w-[58%] h-full border-r border-slate-300/90 pointer-events-none"
+          ref={handlePerspRef}
+          className="relative w-[58%] h-full border-r border-slate-300/90 pointer-events-auto"
         >
-          {/* Top-Left 3D Header & Gizmo Controls */}
-          <div className="pointer-events-auto absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
-            <div className="flex items-center gap-2 rounded-md bg-white/90 backdrop-blur px-2.5 py-1 shadow-sm border border-slate-200/90">
-              <span className="h-2 w-2 rounded-full bg-sky-600" />
+          {/* SVG Overlay for Perspective BVH HLR & 2D View Labels */}
+          <PerspOverlay2D
+            width={perspSize.width}
+            height={perspSize.height}
+            drafting={drafting}
+            hlrResult={perspHlrResult}
+          />
+
+          {/* Top-Left 3D Header, Gizmo Controls & 2D/Hidden View Switcher */}
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            className="pointer-events-auto absolute top-3 left-3 right-3 flex flex-wrap items-center gap-1.5 z-20"
+          >
+            <div className="flex items-center gap-2 rounded-md bg-white/92 backdrop-blur px-2.5 py-1 shadow-sm border border-slate-200/90">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  drafting.perspViewMode === 'drafting_2d' ? 'bg-slate-900' : 'bg-sky-600'
+                }`}
+              />
               <span className="text-[11px] font-semibold tracking-wider uppercase text-slate-800">
-                3D Perspective Workspace
+                {drafting.perspViewMode === 'drafting_2d'
+                  ? 'Perspective (2D HLR)'
+                  : '3D Perspective'}
               </span>
+              {perspHlrResult && drafting.useExactVectorHLR && (
+                <span className="font-mono-num text-[9.5px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 py-0.5 rounded">
+                  BVH {perspHlrResult.computeMs}ms
+                </span>
+              )}
             </div>
 
-            <div className="flex items-center rounded-md bg-white/90 backdrop-blur p-0.5 shadow-sm border border-slate-200/90 text-[11px]">
+            {/* Gizmo Target & Move/Rotate Controls (Both Solid & Viewer SP!) */}
+            <div className="flex items-center rounded-md bg-white/92 backdrop-blur p-0.5 shadow-sm border border-slate-200/90 text-[11px]">
               <button
                 type="button"
                 onClick={() => setTransformTarget('solid')}
@@ -884,7 +1265,7 @@ export function ViewportWorkspace() {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Gizmo: Solid
+                Solid
               </button>
               <button
                 type="button"
@@ -895,41 +1276,75 @@ export function ViewportWorkspace() {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Gizmo: Viewer SP
+                Viewer SP
               </button>
-              {transformTarget === 'solid' && (
-                <>
-                  <span className="mx-1 h-3.5 w-px bg-slate-200" />
-                  <button
-                    type="button"
-                    onClick={() => setGizmoMode('translate')}
-                    className={`px-2 py-1 rounded font-medium transition-colors ${
-                      gizmoMode === 'translate'
-                        ? 'bg-slate-200 text-slate-900'
-                        : 'text-slate-500 hover:text-slate-900'
-                    }`}
-                  >
-                    Move
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setGizmoMode('rotate')}
-                    className={`px-2 py-1 rounded font-medium transition-colors ${
-                      gizmoMode === 'rotate'
-                        ? 'bg-slate-200 text-slate-900'
-                        : 'text-slate-500 hover:text-slate-900'
-                    }`}
-                  >
-                    Rotate
-                  </button>
-                </>
-              )}
+              <span className="mx-1 h-3.5 w-px bg-slate-200" />
+              <button
+                type="button"
+                title="Move with mouse gizmo (G)"
+                onClick={() => setGizmoMode('translate')}
+                className={`px-2 py-1 rounded font-medium transition-colors ${
+                  gizmoMode === 'translate'
+                    ? 'bg-slate-200 text-slate-900'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                Move
+              </button>
+              <button
+                type="button"
+                title="Rotate with mouse gizmo (R)"
+                onClick={() => setGizmoMode('rotate')}
+                className={`px-2 py-1 rounded font-medium transition-colors ${
+                  gizmoMode === 'rotate'
+                    ? 'bg-slate-200 text-slate-900'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                Rotate
+              </button>
             </div>
+
+            {/* Perspective Style: 3D Shaded | Shaded + Hidden | 2D View */}
+            <div className="flex items-center rounded-md bg-white/92 backdrop-blur p-0.5 shadow-sm border border-slate-200/90 text-[11px]">
+              {perspModeOptions.map((opt) => (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  onClick={() => updateDrafting({ perspViewMode: opt.mode })}
+                  className={`px-2 py-1 rounded font-medium transition-colors ${
+                    drafting.perspViewMode === opt.mode
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => perspResetRef.current?.()}
+              title="Reset 3D perspective camera"
+              className="rounded-md bg-white/92 hover:bg-white border border-slate-200/90 px-2 py-1.5 text-[11px] font-medium text-slate-700 shadow-sm transition-colors"
+            >
+              Fit 3D
+            </button>
           </div>
 
-          {/* Bottom-Left: Optional 4th True Pseudo-Viewer Picture-in-Picture */}
+          {/* Bottom-Left: Interactive True Pseudo-Viewer Picture-in-Picture */}
           {drafting.showTrueViewerPiP && (
-            <div className="absolute bottom-3 left-3 w-56 h-40 rounded-lg overflow-hidden border border-slate-400/80 shadow-lg bg-transparent pointer-events-none flex flex-col">
+            <div
+              onPointerDown={handlePipPointerDown}
+              onPointerMove={handlePipPointerMove}
+              onPointerUp={handlePipPointerUp}
+              onPointerCancel={handlePipPointerUp}
+              onWheel={handlePipWheel}
+              onContextMenu={(e) => e.preventDefault()}
+              title="Drag to rotate viewer aim • Shift+Drag to orbit Station Point • Scroll to zoom/FOV"
+              className="pointer-events-auto absolute bottom-3 left-3 w-56 h-40 rounded-lg overflow-hidden border border-slate-400/80 shadow-lg bg-transparent flex flex-col z-20 cursor-grab active:cursor-grabbing"
+            >
               <div className="h-5 px-2 bg-slate-900/90 text-white flex items-center justify-between text-[10px] font-medium tracking-wide uppercase">
                 <span>Pseudo-Viewer POV</span>
                 <span className="font-mono-num text-sky-300">
@@ -941,37 +1356,43 @@ export function ViewportWorkspace() {
           )}
 
           {/* Bottom-Right: Real-Time Visibility Key Legend */}
-          <div className="pointer-events-auto absolute bottom-3 right-3 rounded-md bg-white/92 backdrop-blur px-2.5 py-2 shadow-sm border border-slate-200/90 text-[10.5px] text-slate-700 space-y-1">
-            <div className="font-semibold text-[10px] uppercase tracking-wider text-slate-500 mb-1">
-              Viewer Line-of-Sight Key
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-3 h-3 rounded-sm bg-[#6bb5f5] border border-slate-400/60" />
-              <span>Visible to Viewer</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-3 h-3 rounded-sm bg-[#f09e3d] border border-slate-400/60" />
-              <span>Self-Shadowed (Back Face)</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span
-                className="w-3 h-3 rounded-sm border border-slate-400/60"
-                style={{
-                  background:
-                    viewer.highlightStyle === 'hatch_shadow'
-                      ? 'repeating-linear-gradient(-45deg, #d63840, #d63840 2px, #731219 2px, #731219 4px)'
-                      : '#d63840',
-                }}
-              />
-              <span>Cast-Occluded (Blocked)</span>
-            </div>
-            {viewer.mode === 'cone_fov' && (
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-sm bg-[#8fa1b8] border border-slate-400/60" />
-                <span>Outside Gaze Cone</span>
+          {drafting.perspViewMode !== 'drafting_2d' && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className="pointer-events-auto absolute bottom-3 right-3 rounded-md bg-white/92 backdrop-blur px-2.5 py-2 shadow-sm border border-slate-200/90 text-[10.5px] text-slate-700 space-y-1 z-20"
+            >
+              <div className="font-semibold text-[10px] uppercase tracking-wider text-slate-500 mb-1">
+                Viewer Line-of-Sight Key
               </div>
-            )}
-          </div>
+              <div className="flex items-center gap-2">
+                <span className="w-3 h-3 rounded-sm bg-[#6bb5f5] border border-slate-400/60" />
+                <span>Visible to Viewer</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="w-3 h-3 rounded-sm bg-[#f09e3d] border border-slate-400/60" />
+                <span>Self-Shadowed (Back Face)</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className="w-3 h-3 rounded-sm border border-slate-400/60"
+                  style={{
+                    background:
+                      viewer.highlightStyle === 'hatch_shadow'
+                        ? 'repeating-linear-gradient(-45deg, #d63840, #d63840 2px, #731219 2px, #731219 4px)'
+                        : '#d63840',
+                  }}
+                />
+                <span>Cast-Occluded (Blocked)</span>
+              </div>
+              {viewer.mode === 'cone_fov' && (
+                <div className="flex items-center gap-2">
+                  <span className="w-3 h-3 rounded-sm bg-[#8fa1b8] border border-slate-400/60" />
+                  <span>Outside Gaze Cone</span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* RIGHT (~42%): First-Angle Orthographic Projection Sheet */}

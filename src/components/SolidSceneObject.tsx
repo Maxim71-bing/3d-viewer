@@ -17,7 +17,7 @@ interface SolidSceneObjectProps {
   registerMaterial: (id: string, mat: THREE.ShaderMaterial | null) => void;
   registerSilhouetteUpdater: (
     id: string,
-    fn: ((viewDir: THREE.Vector3) => void) | null
+    fn: ((viewDir: THREE.Vector3, camPos?: THREE.Vector3) => void) | null
   ) => void;
   registerEdgeToggle: (
     id: string,
@@ -135,7 +135,7 @@ export function SolidSceneObject({
     registerGroupRef(solid.id, groupRef.current);
     registerMaterial(solid.id, visMaterial);
 
-    registerSilhouetteUpdater(solid.id, (viewDir: THREE.Vector3) => {
+    registerSilhouetteUpdater(solid.id, (viewDir: THREE.Vector3, camPos?: THREE.Vector3) => {
       if (!groupRef.current) return;
       if (!asset.meta.isConeLike && !asset.meta.isSphere) {
         if (silVisRef.current) silVisRef.current.visible = false;
@@ -143,10 +143,18 @@ export function SolidSceneObject({
         return;
       }
       groupRef.current.updateMatrixWorld();
+      let resolvedDir = viewDir;
+      if (camPos) {
+        const solidCenter = asset.meta.baseCenterLocal
+          .clone()
+          .lerp(asset.meta.topCenterLocal, 0.5)
+          .applyMatrix4(groupRef.current.matrixWorld);
+        resolvedDir = solidCenter.sub(camPos).normalize();
+      }
       const worldPts = computeCurvedSilhouetteSegments(
         asset.meta,
         groupRef.current.matrixWorld,
-        viewDir
+        resolvedDir
       );
       // Transform worldPts back into local group space so children of groupRef align cleanly
       const inv = groupRef.current.matrixWorld.clone().invert();

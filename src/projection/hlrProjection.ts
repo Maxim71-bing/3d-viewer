@@ -392,3 +392,247 @@ export function computeExactDualHLR(
     computeMs: Math.round((performance.now() - tStart) * 10) / 10,
   };
 }
+
+export interface PerspectiveHLRResult {
+  segments: VectorSegment2D[];
+  hatchSegments: Array<{ x1: number; y1: number; x2: number; y2: number }>;
+  labels: Array<{ key: string; text: string; x: number; y: number }>;
+  computeMs: number;
+}
+
+export function computeExactPerspectiveHLR(
+  solids: SolidEntity[],
+  sectionState: SectionPlaneState,
+  camera: THREE.PerspectiveCamera,
+  width: number,
+  height: number
+): PerspectiveHLRResult {
+  const tStart = performance.now();
+  const sec = resolveSectionPlane(sectionState);
+
+  const mergedTriPositions: number[] = [];
+  const worldGeomsForSlice: THREE.BufferGeometry[] = [];
+  const edges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
+  const labels: Array<{ key: string; text: string; x: number; y: number }> = [];
+
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const camPos = camera.position.clone();
+  camera.updateMatrixWorld();
+
+  const projectPx = (wp: THREE.Vector3): [number, number, boolean] => {
+    const p = wp.clone().project(camera);
+    const visibleInFrustum = p.z >= -1 && p.z <= 1;
+    const x = (p.x * 0.5 + 0.5) * width;
+    const y = (-p.y * 0.5 + 0.5) * height;
+    return [x, y, visibleInFrustum];
+  };
+
+  for (const solid of solids) {
+    if (!solid.visible) continue;
+    const asset = buildSolidAsset(solid);
+    const worldMat = buildSolidWorldMatrix(solid);
+
+    const worldGeo = asset.geometry.clone();
+    worldGeo.applyMatrix4(worldMat);
+    worldGeomsForSlice.push(worldGeo);
+
+    const pos = worldGeo.getAttribute('position');
+    if (pos) {
+      for (let i = 0; i + 2 < pos.count; i += 3) {
+        vA.fromBufferAttribute(pos, i);
+        vB.fromBufferAttribute(pos, i + 1);
+        vC.fromBufferAttribute(pos, i + 2);
+        if (sec.enabled) {
+          const clipped = clipTriangleByPlane(vA, vB, vC, sec.origin, sec.normal);
+          for (const tri of clipped) {
+            mergedTriPositions.push(
+              tri[0].x, tri[0].y, tri[0].z,
+              tri[1].x, tri[1].y, tri[1].z,
+              tri[2].x, tri[2].y, tri[2].z
+            );
+          }
+        } else {
+          mergedTriPositions.push(
+            vA.x, vA.y, vA.z,
+            vB.x, vB.y, vB.z,
+            vC.x, vC.y, vC.z
+          );
+        }
+      }
+    }
+
+    const edgePos = asset.edgesGeometry.getAttribute('position');
+    if (edgePos) {
+      for (let i = 0; i + 1 < edgePos.count; i += 2) {
+        const p0 = new THREE.Vector3().fromBufferAttribute(edgePos, i).applyMatrix4(worldMat);
+        const p1 = new THREE.Vector3().fromBufferAttribute(edgePos, i + 1).applyMatrix4(worldMat);
+        if (sec.enabled) {
+          const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
+          if (clipped) edges3D.push(clipped);
+        } else {
+          edges3D.push([p0, p1]);
+        }
+      }
+    }
+
+    if (asset.meta.isConeLike || asset.meta.isSphere) {
+      const solidCenter = asset.meta.baseCenterLocal
+        .clone()
+        .lerp(asset.meta.topCenterLocal, 0.5)
+        .applyMatrix4(worldMat);
+      const pViewDir = solidCenter.sub(camPos).normalize();
+      const pSil = computeCurvedSilhouetteSegments(asset.meta, worldMat, pViewDir);
+      for (let i = 0; i + 5 < pSil.length; i += 6) {
+        const p0 = new THREE.Vector3(pSil[i], pSil[i + 1], pSil[i + 2]);
+        const p1 = new THREE.Vector3(pSil[i + 3], pSil[i + 4], pSil[i + 5]);
+        if (sec.enabled) {
+          const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
+          if (clipped) edges3D.push(clipped);
+        } else {
+          edges3D.push([p0, p1]);
+        }
+      }
+    }
+
+    for (const fv of asset.featureVertices) {
+      const wp = fv.localPos.clone().applyMatrix4(worldMat);
+      const [lx, ly, inFrustum] = projectPx(wp);
+      if (inFrustum && lx >= 8 && lx <= width - 8 && ly >= 8 && ly <= height - 8) {
+        labels.push({ key: `${fv.id}-p3d`, text: fv.baseLabel, x: lx, y: ly });
+      }
+    }
+
+    disposeSolidAsset(asset);
+  }
+
+  const hatch3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
+  if (sec.enabled && worldGeomsForSlice.length > 0) {
+    const slice = computeSectionSlice(worldGeomsForSlice, sec.origin, sec.normal);
+    const bPos = slice.boundaryLinesGeometry.getAttribute('position');
+    if (bPos) {
+      for (let i = 0; i + 1 < bPos.count; i += 2) {
+        edges3D.push([
+          new THREE.Vector3().fromBufferAttribute(bPos, i),
+          new THREE.Vector3().fromBufferAttribute(bPos, i + 1),
+        ]);
+      }
+    }
+    const hPos = slice.hatchLinesGeometry.getAttribute('position');
+    if (hPos) {
+      for (let i = 0; i + 1 < hPos.count; i += 2) {
+        hatch3D.push([
+          new THREE.Vector3().fromBufferAttribute(hPos, i),
+          new THREE.Vector3().fromBufferAttribute(hPos, i + 1),
+        ]);
+      }
+    }
+    const cPos = slice.capMeshGeometry.getAttribute('position');
+    if (cPos) {
+      for (let i = 0; i + 2 < cPos.count; i += 3) {
+        mergedTriPositions.push(
+          cPos.getX(i), cPos.getY(i), cPos.getZ(i),
+          cPos.getX(i + 1), cPos.getY(i + 1), cPos.getZ(i + 1),
+          cPos.getX(i + 2), cPos.getY(i + 2), cPos.getZ(i + 2)
+        );
+      }
+    }
+    slice.boundaryLinesGeometry.dispose();
+    slice.hatchLinesGeometry.dispose();
+    slice.capMeshGeometry.dispose();
+  }
+
+  for (const g of worldGeomsForSlice) g.dispose();
+
+  let bvh: MeshBVH | null = null;
+  let mergedGeo: THREE.BufferGeometry | null = null;
+  if (mergedTriPositions.length >= 9) {
+    mergedGeo = new THREE.BufferGeometry();
+    mergedGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(mergedTriPositions, 3)
+    );
+    bvh = new MeshBVH(mergedGeo);
+  }
+
+  const ray = new THREE.Ray();
+  const dirTmp = new THREE.Vector3();
+  const ptTmp = new THREE.Vector3();
+
+  const isPointHidden = (p: THREE.Vector3): boolean => {
+    if (!bvh) return false;
+    dirTmp.copy(p).sub(camPos);
+    const dist = dirTmp.length();
+    if (dist < 1e-4) return false;
+    dirTmp.divideScalar(dist);
+    ray.origin.copy(camPos);
+    ray.direction.copy(dirTmp);
+    const hit = bvh.raycastFirst(ray, THREE.DoubleSide);
+    if (!hit) return false;
+    return hit.distance < dist - 0.18;
+  };
+
+  const segments: VectorSegment2D[] = [];
+  for (const [a, b] of edges3D) {
+    const len = a.distanceTo(b);
+    if (len < 1e-4) continue;
+
+    const steps = Math.max(8, Math.min(64, Math.ceil(len / 2.2)));
+    const visSamples: boolean[] = [];
+    for (let i = 0; i <= steps; i++) {
+      ptTmp.lerpVectors(a, b, i / steps);
+      visSamples.push(!isPointHidden(ptTmp));
+    }
+
+    const splitTs: Array<{ t: number; visible: boolean }> = [
+      { t: 0, visible: visSamples[0] },
+    ];
+    for (let i = 0; i < steps; i++) {
+      if (visSamples[i] !== visSamples[i + 1]) {
+        let lo = i / steps;
+        let hi = (i + 1) / steps;
+        const leftVis = visSamples[i];
+        for (let iter = 0; iter < 8; iter++) {
+          const mid = (lo + hi) * 0.5;
+          ptTmp.lerpVectors(a, b, mid);
+          const midVis = !isPointHidden(ptTmp);
+          if (midVis === leftVis) lo = mid;
+          else hi = mid;
+        }
+        splitTs.push({ t: (lo + hi) * 0.5, visible: visSamples[i + 1] });
+      }
+    }
+
+    for (let k = 0; k < splitTs.length; k++) {
+      const t0 = splitTs[k].t;
+      const t1 = k + 1 < splitTs.length ? splitTs[k + 1].t : 1.0;
+      if (t1 - t0 < 1e-4) continue;
+      const p0 = new THREE.Vector3().lerpVectors(a, b, t0);
+      const p1 = new THREE.Vector3().lerpVectors(a, b, t1);
+      const [x1, y1, vis1] = projectPx(p0);
+      const [x2, y2, vis2] = projectPx(p1);
+      if (!vis1 && !vis2) continue;
+      if (Math.hypot(x2 - x1, y2 - y1) < 0.4) continue;
+      segments.push({ x1, y1, x2, y2, hidden: !splitTs[k].visible });
+    }
+  }
+
+  const hatchSegments: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  for (const [a, b] of hatch3D) {
+    const [x1, y1, vis1] = projectPx(a);
+    const [x2, y2, vis2] = projectPx(b);
+    if (!vis1 && !vis2) continue;
+    if (Math.hypot(x2 - x1, y2 - y1) < 0.4) continue;
+    hatchSegments.push({ x1, y1, x2, y2 });
+  }
+
+  mergedGeo?.dispose();
+
+  return {
+    segments,
+    hatchSegments,
+    labels,
+    computeMs: Math.round((performance.now() - tStart) * 10) / 10,
+  };
+}
