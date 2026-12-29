@@ -9,19 +9,18 @@ interface ModelSlot {
   thinkingLevel?: ThinkingLevel;
 }
 
-// Prioritize highest-capability reasoning models; omit lite/weakest tiers
+// Ordered highest-to-lowest capability (verified against Gemini API; no 404/deprecated models)
 const MODEL_SLOTS: ModelSlot[] = [
   { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.MEDIUM },
+  { model: 'gemini-3.7-flash', thinkingLevel: ThinkingLevel.MEDIUM },
   { model: 'gemini-3.6-flash', thinkingLevel: ThinkingLevel.MEDIUM },
   { model: 'gemini-3.5-flash' },
-  { model: 'gemini-3.1-pro-preview' },
-  { model: 'gemini-2.5-pro' },
+  { model: 'gemini-3.1-flash-lite' },
 ];
 
 const keyCooldownMap = new Map<string, number>();
 const modelCooldownMap = new Map<string, number>();
 let keyCursor = 0;
-let modelCursor = 0;
 
 const SYSTEM_PROMPT = `You are an expert Engineering Graphics & Descriptive Geometry solver.
 Analyze the uploaded textbook question image and extract a structured JSON specification matching the provided schema.
@@ -123,8 +122,6 @@ export default async function handler(
   }
 
   const jsonSchema = getQuestionResponseJsonSchema();
-  const startModelIdx = modelCursor % MODEL_SLOTS.length;
-  modelCursor = (modelCursor + 1) % MODEL_SLOTS.length;
   const startKeyIdx = keyCursor % keys.length;
   keyCursor = (keyCursor + 1) % keys.length;
 
@@ -132,7 +129,7 @@ export default async function handler(
   const now = Date.now();
 
   for (let mAttempt = 0; mAttempt < MODEL_SLOTS.length; mAttempt++) {
-    const slot = MODEL_SLOTS[(startModelIdx + mAttempt) % MODEL_SLOTS.length];
+    const slot = MODEL_SLOTS[mAttempt];
     if ((modelCooldownMap.get(slot.model) ?? 0) > now) {
       continue;
     }
