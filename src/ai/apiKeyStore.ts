@@ -41,3 +41,32 @@ export function maskApiKey(key: string): string {
   if (key.length <= 12) return '••••••••';
   return `${key.slice(0, 7)}••••${key.slice(-4)}`;
 }
+
+const SESSION_MODEL_KEY = 'orthosight_session_gemini_model';
+
+export function getSessionModel(): string | null {
+  try {
+    const val = sessionStorage.getItem(SESSION_MODEL_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setSessionModel(modelId: string): void {
+  try {
+    if (modelId.trim()) {
+      sessionStorage.setItem(SESSION_MODEL_KEY, modelId.trim());
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearSessionModel(): void {
+  try {
+    sessionStorage.removeItem(SESSION_MODEL_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}

@@ -1,6 +1,11 @@
 import { useCallback, useState } from 'react';
 import { ImagePlus, KeyRound, Loader2, Sparkles, X } from 'lucide-react';
-import { getSavedApiKeys } from '../ai/apiKeyStore';
+import {
+  clearSessionModel,
+  getSavedApiKeys,
+  getSessionModel,
+  setSessionModel,
+} from '../ai/apiKeyStore';
 import { compressQuestionImage } from '../ai/imageCompress';
 import { QuestionSolutionSchema } from '../ai/questionSchema';
 import { sanitizeSolution } from '../ai/sanitizeSolution';
@@ -34,6 +39,10 @@ export function AISolverModal({
     });
   }, []);
 
+  const [sessionModel, setSessionModelState] = useState<string | null>(() =>
+    getSessionModel()
+  );
+
   if (!isOpen) return null;
 
   const savedKeys = getSavedApiKeys();
@@ -44,6 +53,7 @@ export function AISolverModal({
     setErrorMsg(null);
     try {
       const compressed = await compressQuestionImage(selectedFile);
+      const currentPreferred = getSessionModel();
       const res = await fetch('/api/solve-question', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -52,15 +62,21 @@ export function AISolverModal({
           mimeType: compressed.mimeType,
           promptHint: promptHint.trim(),
           apiKeys: savedKeys.length > 0 ? savedKeys : undefined,
+          preferredModel: currentPreferred ?? undefined,
         }),
       });
       const data = (await res.json()) as {
         solution?: unknown;
+        modelId?: string;
         usedModel?: string;
         error?: string;
       };
       if (!res.ok || !data.solution) {
         throw new Error(data.error || `Server returned ${res.status}`);
+      }
+      if (data.modelId) {
+        setSessionModel(data.modelId);
+        setSessionModelState(data.modelId);
       }
       const parsed = QuestionSolutionSchema.parse(data.solution);
       const hydrated = sanitizeSolution(parsed, data.usedModel ?? 'gemini-3.8-flash');
@@ -99,6 +115,22 @@ export function AISolverModal({
             <h2 className="text-[13px] font-bold text-slate-900">
               AI Question-to-3D Solver
             </h2>
+            {sessionModel && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono-num text-[9.5px] font-semibold">
+                {sessionModel}
+                <button
+                  type="button"
+                  title="Reset session model to auto-select highest"
+                  onClick={() => {
+                    clearSessionModel();
+                    setSessionModelState(null);
+                  }}
+                  className="hover:text-rose-600"
+                >
+                  ×
+                </button>
+              </span>
+            )}
           </div>
           <button
             type="button"

@@ -94,6 +94,7 @@ export default async function handler(
       mimeType?: string;
       promptHint?: string;
       apiKeys?: string[];
+      preferredModel?: string;
     };
   },
   res: ApiRes
@@ -116,10 +117,22 @@ export default async function handler(
     });
   }
 
-  const { imageBase64, mimeType = 'image/webp', promptHint = '' } = req.body ?? {};
+  const {
+    imageBase64,
+    mimeType = 'image/webp',
+    promptHint = '',
+    preferredModel,
+  } = req.body ?? {};
   if (!imageBase64) {
     return sendJson(res, 400, { error: 'Missing imageBase64 in request body.' });
   }
+
+  const preferredSlot = preferredModel
+    ? MODEL_SLOTS.find((s) => s.model === preferredModel)
+    : undefined;
+  const orderedSlots = preferredSlot
+    ? [preferredSlot, ...MODEL_SLOTS.filter((s) => s.model !== preferredSlot.model)]
+    : MODEL_SLOTS;
 
   const jsonSchema = getQuestionResponseJsonSchema();
   const startKeyIdx = keyCursor % keys.length;
@@ -128,8 +141,8 @@ export default async function handler(
   let lastError: unknown = null;
   const now = Date.now();
 
-  for (let mAttempt = 0; mAttempt < MODEL_SLOTS.length; mAttempt++) {
-    const slot = MODEL_SLOTS[mAttempt];
+  for (let mAttempt = 0; mAttempt < orderedSlots.length; mAttempt++) {
+    const slot = orderedSlots[mAttempt];
     if ((modelCooldownMap.get(slot.model) ?? 0) > now) {
       continue;
     }
@@ -179,6 +192,7 @@ export default async function handler(
 
         return sendJson(res, 200, {
           solution,
+          modelId: slot.model,
           usedModel: `${slot.model} (key #${kIdx + 1})`,
         });
       } catch (err) {
