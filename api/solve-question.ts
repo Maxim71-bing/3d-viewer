@@ -9,12 +9,13 @@ interface ModelSlot {
   thinkingLevel?: ThinkingLevel;
 }
 
+// Prioritize highest-capability reasoning models; omit lite/weakest tiers
 const MODEL_SLOTS: ModelSlot[] = [
-  { model: 'gemini-3.1-flash-lite' },
+  { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.MEDIUM },
   { model: 'gemini-3.6-flash', thinkingLevel: ThinkingLevel.MEDIUM },
   { model: 'gemini-3.5-flash' },
-  { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.MEDIUM },
-  { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.LOW },
+  { model: 'gemini-3.1-pro-preview' },
+  { model: 'gemini-2.5-pro' },
 ];
 
 const keyCooldownMap = new Map<string, number>();
@@ -24,13 +25,31 @@ let modelCursor = 0;
 
 const SYSTEM_PROMPT = `You are an expert Engineering Graphics & Descriptive Geometry solver.
 Analyze the uploaded textbook question image and extract a structured JSON specification matching the provided schema.
-Rules:
-- Use millimeters (mm) and degrees (°).
-- Classify archetype accurately: solid_projection, section_development, isometric_combined, perspective_visual_ray, or pictorial_block.
-- Do NOT compute inverse trigonometry yourself; emit exact symbolic constraints in \`constraints\` (restingOn, axisInclinationHPDeg, apexHeightAboveHPMm, axisInclinationVPDeg, topViewAxisAngleVPDeg).
-- For drilled holes or pictorial mechanical blocks, emit ordered boolean steps in \`csgOps\` (start with op: 'base', then 'union' or 'subtract').
-- For visual-ray perspective questions, populate \`perspectiveRig\` and set \`stationPoint\`.
-- For 3-view pictorial blocks, set \`showSideView: true\`.`;
+
+CRITICAL COORDINATE & UNIT RULES:
+1. Units: Always use millimeters (mm) and degrees (°).
+2. Diameter to Radius: Whenever a question specifies a diameter (e.g., "base diameter 50 mm", "Ø40 cylinder", "top diameter 30 mm"), ALWAYS halve it for \`baseRadiusMm\` / \`topRadiusMm\` (e.g., diameter 50 mm -> baseRadiusMm: 25).
+3. Multiple Solids (\`solids[]\`):
+   - Always return at least 1 solid in \`solids\`.
+   - For \`isometric_combined\` questions (e.g., "frustum of a cone placed centrally on a square slab"), emit multiple entries in \`solids[]\` and set \`positionMm: [x, y, z]\` so upper solids rest on top of lower solids (e.g., slab at [0, 0, 55] with heightMm: 20, upper solid at [0, 20, 55]).
+4. Symbolic Constraints (\`constraints\`):
+   - Do NOT compute inverse trigonometry yourself; emit exact symbolic constraints in \`constraints\`:
+     * \`restingOn\`: 'base_hp' | 'base_edge_hp' | 'base_corner_hp' | 'slant_edge_hp' | 'triangular_face_hp' | 'rectangular_face_hp' | 'generator_hp'
+     * \`axisInclinationHPDeg\`: angle of axis to HP (e.g., "axis inclined at 30° to HP" -> 30).
+     * \`apexHeightAboveHPMm\`: if apex height above HP is given instead of axis angle.
+     * \`axisInclinationVPDeg\` vs \`topViewAxisAngleVPDeg\`: use \`axisInclinationVPDeg\` for true inclination to VP, or \`topViewAxisAngleVPDeg\` when the question says "top view of axis / appears inclined to VP".
+5. Section Plane (\`sectionPlane\`):
+   - \`axis: 'inclined'\`: cutting plane is perpendicular to VP and inclined at \`tiltDeg\` to HP.
+   - \`axis: 'inclined_vp'\`: cutting plane is perpendicular to HP and inclined at \`tiltDeg\` to VP.
+   - \`positionMm\` is ALWAYS measured from the base / HP (Y = 0) or VP (Z = 0). If a question says "section plane passes through a point 20 mm from the apex", convert it to \`positionMm = heightMm - 20\`.
+6. CSG Operations (\`csgOps\`):
+   - \`box\`: \`dims: [widthX, heightY, depthZ]\`, \`position: [x, y, z]\` is the box CENTER (so a box of height 40 resting on HP has \`position: [0, 20, 0]\`).
+   - \`cylinder\`: \`dims: [radius, height, 0]\`, \`position: [x, y, z]\` is the cylinder CENTER (halve any diameter!).
+   - \`wedge\` / \`slot\`: \`dims: [widthX, heightY, depthZ]\`, \`position: [x, y, z]\` is the CENTER.
+   - Always start \`csgOps\` with \`op: 'base'\`, followed by \`'union'\` or \`'subtract'\`.
+7. Visual-Ray Perspective & Side View:
+   - For \`perspective_visual_ray\`, populate \`perspectiveRig\` and set \`stationPoint\`.
+   - For 3-view \`pictorial_block\`, set \`showSideView: true\`.`;
 
 function getErrorStatus(err: unknown): number | null {
   if (!err || typeof err !== 'object') return null;
@@ -141,13 +160,14 @@ export default async function handler(
                 },
                 {
                   text: promptHint
-                    ? `${SYSTEM_PROMPT}\nAdditional hint from user: ${promptHint}`
-                    : SYSTEM_PROMPT,
+                    ? `Extract the engineering drawing problem specification from this image.\nAdditional hint from user: ${promptHint}`
+                    : 'Extract the engineering drawing problem specification from this image.',
                 },
               ],
             },
           ],
           config: {
+            systemInstruction: SYSTEM_PROMPT,
             responseMimeType: 'application/json',
             responseJsonSchema: jsonSchema as Record<string, unknown>,
             ...(slot.thinkingLevel
@@ -168,16 +188,13 @@ export default async function handler(
         lastError = err;
         const status = getErrorStatus(err);
         if (status === 503) {
-          // Model-wide overload -> cooldown entire model and fail over immediately
           modelCooldownMap.set(slot.model, Date.now() + 60_000);
           break;
         }
         if (status === 429) {
-          // Per-key rate limit -> cooldown this key+model and rotate key
           keyCooldownMap.set(cooldownKey, Date.now() + 60_000);
           continue;
         }
-        // Other model error -> try next model
         break;
       }
     }

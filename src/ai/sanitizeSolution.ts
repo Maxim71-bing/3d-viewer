@@ -30,23 +30,6 @@ export function sanitizeSolution(
   raw: QuestionSolution,
   usedModel: string
 ): SanitizedHydrationPayload {
-  const sides = raw.solid.sides != null ? Math.round(clamp(raw.solid.sides, 3, 12)) : 6;
-  const baseEdge =
-    raw.solid.baseEdgeMm != null ? clamp(raw.solid.baseEdgeMm, 6, 120) : 30;
-  const baseDepth =
-    raw.solid.baseDepthMm != null ? clamp(raw.solid.baseDepthMm, 6, 120) : 26;
-  const topEdge =
-    raw.solid.topEdgeMm != null
-      ? clamp(raw.solid.topEdgeMm, 4, Math.max(4, baseEdge - 2))
-      : undefined;
-  const baseRadius =
-    raw.solid.baseRadiusMm != null ? clamp(raw.solid.baseRadiusMm, 4, 80) : 25;
-  const topRadius =
-    raw.solid.topRadiusMm != null
-      ? clamp(raw.solid.topRadiusMm, 2, Math.max(2, baseRadius - 2))
-      : undefined;
-  const height = clamp(raw.solid.heightMm, 8, 160);
-
   const sanitizedCsgOps: CsgOp[] | undefined = raw.csgOps?.length
     ? raw.csgOps.map((op) => ({
         op: op.op,
@@ -69,32 +52,65 @@ export function sanitizeSolution(
       }))
     : undefined;
 
-  const solid: SolidEntity = {
-    id: `ai-solid-${Date.now().toString(36)}`,
-    label: raw.solid.label || 'AI Solid',
-    kind: sanitizedCsgOps?.length ? 'csg_block' : raw.solid.kind,
-    params: {
-      sides,
-      baseEdge,
-      baseDepth,
-      topEdge,
-      baseRadius,
-      topRadius,
-      height,
-      csgOps: sanitizedCsgOps,
-    },
-    transform: {
-      position: [
-        0,
-        clamp(raw.constraints?.heightAboveHPMm ?? 0, 0, 80),
-        clamp(raw.constraints?.distanceInFrontOfVPMm ?? 55, 20, 120),
-      ],
-      rotationDeg: [0, 0, 0],
-      pivotMode: 'base_center',
-    },
-    visible: true,
-  };
+  const ts = Date.now().toString(36);
+  const defaultY = clamp(raw.constraints?.heightAboveHPMm ?? 0, 0, 80);
+  const defaultZ = clamp(raw.constraints?.distanceInFrontOfVPMm ?? 55, 20, 120);
 
+  const solids: SolidEntity[] = raw.solids.map((spec, idx) => {
+    const sides = spec.sides != null ? Math.round(clamp(spec.sides, 3, 12)) : 6;
+    const baseEdge =
+      spec.baseEdgeMm != null ? clamp(spec.baseEdgeMm, 6, 120) : 30;
+    const baseDepth =
+      spec.baseDepthMm != null ? clamp(spec.baseDepthMm, 6, 120) : 26;
+    const topEdge =
+      spec.topEdgeMm != null
+        ? clamp(spec.topEdgeMm, 4, Math.max(4, baseEdge - 2))
+        : undefined;
+    const baseRadius =
+      spec.baseRadiusMm != null ? clamp(spec.baseRadiusMm, 4, 80) : 25;
+    const topRadius =
+      spec.topRadiusMm != null
+        ? clamp(spec.topRadiusMm, 2, Math.max(2, baseRadius - 2))
+        : undefined;
+    const height = clamp(spec.heightMm, 8, 160);
+
+    const hasBaseCsg =
+      idx === 0 &&
+      Boolean(sanitizedCsgOps?.length) &&
+      (spec.kind === 'csg_block' || sanitizedCsgOps![0].op === 'base');
+
+    const pos: [number, number, number] = spec.positionMm
+      ? [
+          clamp(spec.positionMm[0], -150, 150),
+          clamp(spec.positionMm[1], 0, 150),
+          clamp(spec.positionMm[2], 10, 150),
+        ]
+      : [0, defaultY, defaultZ];
+
+    return {
+      id: `ai-solid-${ts}-${idx + 1}`,
+      label: spec.label || `AI Solid ${idx + 1}`,
+      kind: hasBaseCsg ? 'csg_block' : spec.kind,
+      params: {
+        sides,
+        baseEdge,
+        baseDepth,
+        topEdge,
+        baseRadius,
+        topRadius,
+        height,
+        ...(idx === 0 && sanitizedCsgOps?.length ? { csgOps: sanitizedCsgOps } : {}),
+      },
+      transform: {
+        position: pos,
+        rotationDeg: [0, 0, 0],
+        pivotMode: 'base_center',
+      },
+      visible: true,
+    };
+  });
+
+  const primarySolid = solids[0];
   const sectionPlane: SectionPlaneState = raw.sectionPlane
     ? {
         enabled: raw.sectionPlane.enabled,
@@ -106,7 +122,7 @@ export function sanitizeSolution(
     : {
         enabled: false,
         axis: 'inclined',
-        positionMm: Math.round(height * 0.5),
+        positionMm: Math.round((primarySolid.params.height ?? 60) * 0.5),
         tiltDeg: 45,
         flip: false,
       };
@@ -116,7 +132,7 @@ export function sanitizeSolution(
 
   if (raw.constraints) {
     const solved = solveSolidConstraints(
-      solid,
+      primarySolid,
       {
         restingOn: raw.constraints.restingOn,
         axisInclinationHPDeg:
@@ -140,8 +156,52 @@ export function sanitizeSolution(
       },
       sectionPlane
     );
-    stages = solved.stages;
+    stages = solved.stages.map((st) => ({
+      ...st,
+      solidsSnapshot: [
+        ...(st.solidsSnapshot ?? [primarySolid]),
+        ...solids.slice(1),
+      ],
+    }));
     computedAnswer = `${raw.finalAnswerSummary} (θ=${solved.summary.thetaDeg}°, β=${solved.summary.betaDeg}°, L=${solved.summary.slantLengthMm} mm)`;
+  } else if (sectionPlane.enabled) {
+    // Always provide 2 clickable stages for section/development problems
+    stages = [
+      {
+        id: `stage-1-${ts}`,
+        index: 1,
+        title: 'Stage 1: Base Solid(s)',
+        caption: 'Unsectioned solid resting on HP',
+        solidId: primarySolid.id,
+        transform: primarySolid.transform,
+        solidsSnapshot: solids,
+        sectionPlane: { ...sectionPlane, enabled: false },
+      },
+      {
+        id: `stage-2-${ts}`,
+        index: 2,
+        title: 'Stage 2: Section Cut & True Shape',
+        caption: `Cut by ${sectionPlane.axis.replace('_', ' ')} plane at ${sectionPlane.positionMm} mm`,
+        solidId: primarySolid.id,
+        transform: primarySolid.transform,
+        solidsSnapshot: solids,
+        sectionPlane,
+      },
+    ];
+  } else {
+    // Always provide at least 1 stage for isometric/pictorial/perspective problems
+    stages = [
+      {
+        id: `stage-1-${ts}`,
+        index: 1,
+        title: 'Stage 1: 3D & Orthographic Setup',
+        caption: `${raw.archetype.replace(/_/g, ' ')} (${solids.length} solid${solids.length > 1 ? 's' : ''})`,
+        solidId: primarySolid.id,
+        transform: primarySolid.transform,
+        solidsSnapshot: solids,
+        sectionPlane,
+      },
+    ];
   }
 
   const perspectiveRig: PerspectiveRigState | undefined = raw.perspectiveRig
@@ -166,7 +226,7 @@ export function sanitizeSolution(
     : undefined;
 
   return {
-    solids: [solid],
+    solids,
     stages,
     sectionPlane,
     viewer,

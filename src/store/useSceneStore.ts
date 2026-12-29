@@ -310,7 +310,10 @@ export const useSceneStore = create<SceneStoreState>()(
           return {
             solids: initialSolids,
             selectedSolidId: initialSolids[0]?.id ?? null,
-            sectionPlane: payload.sectionPlane ?? state.sectionPlane,
+            sectionPlane:
+              hasStages && stages[0].sectionPlane
+                ? stages[0].sectionPlane
+                : (payload.sectionPlane ?? state.sectionPlane),
             viewer: payload.viewer ? { ...state.viewer, ...payload.viewer } : state.viewer,
             perspectiveRig: payload.perspectiveRig ?? DEFAULT_PERSPECTIVE_RIG,
             drafting:
@@ -365,6 +368,7 @@ export const useSceneStore = create<SceneStoreState>()(
             stepper: { ...state.stepper, activeStageIndex: clamped },
             solids: nextSolids,
             selectedSolidId: stage.solidId || nextSolids[0]?.id || null,
+            ...(stage.sectionPlane ? { sectionPlane: stage.sectionPlane } : {}),
           };
         }),
 

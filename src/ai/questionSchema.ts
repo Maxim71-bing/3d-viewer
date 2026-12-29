@@ -30,21 +30,24 @@ export const CsgOpSchema = z.object({
   rotationDeg: z.array(z.number()).length(3),
 });
 
+export const SolidSpecSchema = z.object({
+  label: z.string(),
+  kind: SolidKindEnum,
+  sides: z.number().nullable(),
+  baseEdgeMm: z.number().nullable(),
+  baseDepthMm: z.number().nullable(),
+  topEdgeMm: z.number().nullable(),
+  baseRadiusMm: z.number().nullable(),
+  topRadiusMm: z.number().nullable(),
+  heightMm: z.number(),
+  positionMm: z.array(z.number()).length(3).nullable(),
+});
+
 export const QuestionSolutionSchema = z.object({
   archetype: ArchetypeEnum,
   parsedQuestion: z.string(),
   finalAnswerSummary: z.string(),
-  solid: z.object({
-    label: z.string(),
-    kind: SolidKindEnum,
-    sides: z.number().nullable(),
-    baseEdgeMm: z.number().nullable(),
-    baseDepthMm: z.number().nullable(),
-    topEdgeMm: z.number().nullable(),
-    baseRadiusMm: z.number().nullable(),
-    topRadiusMm: z.number().nullable(),
-    heightMm: z.number(),
-  }),
+  solids: z.array(SolidSpecSchema).min(1),
   constraints: z
     .object({
       restingOn: z.enum([
@@ -53,6 +56,8 @@ export const QuestionSolutionSchema = z.object({
         'base_corner_hp',
         'slant_edge_hp',
         'triangular_face_hp',
+        'rectangular_face_hp',
+        'generator_hp',
       ]),
       axisInclinationHPDeg: z.number().nullable(),
       apexHeightAboveHPMm: z.number().nullable(),

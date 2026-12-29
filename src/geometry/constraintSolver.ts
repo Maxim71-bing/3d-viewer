@@ -11,7 +11,9 @@ export interface SolidConstraintInput {
     | 'base_edge_hp'
     | 'base_corner_hp'
     | 'slant_edge_hp'
-    | 'triangular_face_hp';
+    | 'triangular_face_hp'
+    | 'rectangular_face_hp'
+    | 'generator_hp';
   axisInclinationHPDeg?: number | null;
   apexHeightAboveHPMm?: number | null;
   axisInclinationVPDeg?: number | null;      // True angle φ to VP (locus equation)
@@ -62,13 +64,12 @@ export function solveSolidConstraints(
     solid.kind === 'cone';
 
   const slantLengthMm = isPyramidOrCone ? Math.hypot(rBot, h) : h;
-  const faceSlantMm = isPyramidOrCone ? Math.hypot(rIn, h) : h;
 
   const baseZ = Math.max(20, constraints.distanceInFrontOfVPMm ?? solid.transform.position[2] ?? 55);
   const baseY = Math.max(0, constraints.heightAboveHPMm ?? 0);
   const baseX = solid.transform.position[0] ?? 0;
 
-  // Stage 1: Simple Position resting on HP
+  // Use consistent pivotMode across Stage 1 -> Stage 2 -> Stage 3 to prevent sideways jumps
   const pivotMode: PivotMode =
     constraints.restingOn === 'base_corner_hp'
       ? 'base_corner'
@@ -84,38 +85,53 @@ export function solveSolidConstraints(
     transform: {
       position: [baseX, baseY, baseZ],
       rotationDeg: [0, stage1RotY, 0],
-      pivotMode: 'base_center',
+      pivotMode,
     },
   };
 
-  // Stage 2: Solve Tilt Z (θ = inclination of axis to HP or derived from apex height / slant edge / face)
-  let thetaDeg = constraints.axisInclinationHPDeg ?? 0;
+  // Stage 2: Solve Tilt Z from vertical (+Y).
+  // Upright solid has axis at 90 deg to HP, so axis inclination θ to HP requires tilting (90 - θ) from vertical.
+  let thetaDeg = 90;
+  let tiltZDeg = 0;
+
   if (constraints.restingOn === 'slant_edge_hp' && isPyramidOrCone) {
-    // Axis tilted so slant edge lies on HP -> tilt = 90° - atan2(h, rBot) = atan2(rBot, h)
-    const slantTiltFromVertical = (Math.atan2(rBot, h) * 180) / Math.PI;
-    thetaDeg = 90 - slantTiltFromVertical;
+    tiltZDeg = (Math.atan2(h, rBot) * 180) / Math.PI;
+    thetaDeg = 90 - tiltZDeg;
   } else if (constraints.restingOn === 'triangular_face_hp' && isPyramidOrCone) {
-    const faceTiltFromVertical = (Math.atan2(rIn, h) * 180) / Math.PI;
-    thetaDeg = 90 - faceTiltFromVertical;
+    tiltZDeg = (Math.atan2(h, rIn) * 180) / Math.PI;
+    thetaDeg = 90 - tiltZDeg;
+  } else if (constraints.restingOn === 'rectangular_face_hp') {
+    tiltZDeg = 90;
+    thetaDeg = 0;
+  } else if (constraints.restingOn === 'generator_hp') {
+    if (solid.kind === 'cylinder') {
+      tiltZDeg = 90;
+      thetaDeg = 0;
+    } else {
+      tiltZDeg = (Math.atan2(h, rBot) * 180) / Math.PI;
+      thetaDeg = 90 - tiltZDeg;
+    }
   } else if (
     constraints.apexHeightAboveHPMm !== null &&
     constraints.apexHeightAboveHPMm !== undefined &&
     isPyramidOrCone
   ) {
-    const sinAlpha = Math.min(
+    const sinTheta = Math.min(
       1,
       Math.max(0, constraints.apexHeightAboveHPMm / Math.max(1, slantLengthMm))
     );
-    thetaDeg = (Math.asin(sinAlpha) * 180) / Math.PI;
+    thetaDeg = (Math.asin(sinTheta) * 180) / Math.PI;
+    tiltZDeg = 90 - thetaDeg;
+  } else if (
+    constraints.axisInclinationHPDeg !== null &&
+    constraints.axisInclinationHPDeg !== undefined
+  ) {
+    thetaDeg = Math.min(90, Math.max(0, constraints.axisInclinationHPDeg));
+    tiltZDeg = 90 - thetaDeg;
   }
 
-  // Note: in our Y-up coordinates, tilting axis by (90 - θ) from vertical tilts base by tiltZ
-  const tiltZDeg =
-    constraints.restingOn === 'slant_edge_hp'
-      ? Math.round((90 - (Math.asin(h / slantLengthMm) * 180) / Math.PI + 90) * 10) / 10
-      : constraints.restingOn === 'triangular_face_hp'
-        ? Math.round((90 - (Math.asin(h / faceSlantMm) * 180) / Math.PI + 90) * 10) / 10
-        : Math.round(thetaDeg * 10) / 10;
+  tiltZDeg = Math.round(tiltZDeg * 10) / 10;
+  thetaDeg = Math.round(thetaDeg * 10) / 10;
 
   const stage2Solid: SolidEntity = {
     ...solid,
@@ -172,13 +188,17 @@ export function solveSolidConstraints(
     {
       id: `stage-2-${ts}`,
       index: 2,
-      title: `Stage 2: Inclined to HP (${tiltZDeg}°)`,
+      title: `Stage 2: Inclined to HP (θ=${thetaDeg}°)`,
       caption:
         constraints.restingOn === 'slant_edge_hp'
-          ? 'Resting on slant edge on HP'
+          ? `Resting on slant edge on HP (tilt ${tiltZDeg}°)`
           : constraints.restingOn === 'triangular_face_hp'
-            ? 'Resting on triangular face on HP'
-            : `Axis/edge tilted ${tiltZDeg}° on HP (${pivotMode})`,
+            ? `Resting on triangular face on HP (tilt ${tiltZDeg}°)`
+            : constraints.restingOn === 'rectangular_face_hp'
+              ? 'Lying on rectangular face on HP (tilt 90°)'
+              : constraints.restingOn === 'generator_hp'
+                ? `Lying on generator on HP (tilt ${tiltZDeg}°)`
+                : `Axis inclined ${thetaDeg}° to HP (tilt ${tiltZDeg}°, ${pivotMode})`,
       solidId: solid.id,
       transform: stage2Solid.transform,
       solidsSnapshot: [stage2Solid],
@@ -202,7 +222,7 @@ export function solveSolidConstraints(
   return {
     stages,
     summary: {
-      thetaDeg: tiltZDeg,
+      thetaDeg,
       phiDeg,
       betaDeg,
       slantLengthMm: Math.round(slantLengthMm * 10) / 10,
