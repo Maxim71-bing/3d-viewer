@@ -10,12 +10,17 @@ type ProviderPriority = 'openrouter_first' | 'gemini_first' | 'openrouter_only';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
-const OPENROUTER_FREE_SLOTS = [
-  'nvidia/nemotron-3.5-super-vl:free',
-  'google/gemma-4-31b-it:free',
-  'google/gemma-4-26b-a4b-it:free',
-  'openrouter/free',
-] as const;
+interface OpenRouterSlot {
+  model: string;
+  supportsJsonSchema: boolean;
+}
+
+const OPENROUTER_FREE_SLOTS: OpenRouterSlot[] = [
+  { model: 'nvidia/nemotron-3.5-super-vl:free', supportsJsonSchema: true },
+  { model: 'google/gemma-4-31b-it:free', supportsJsonSchema: false },
+  { model: 'google/gemma-4-26b-a4b-it:free', supportsJsonSchema: false },
+  { model: 'openrouter/free', supportsJsonSchema: true },
+];
 
 interface ModelSlot {
   model: string;
@@ -132,12 +137,62 @@ async function tryOpenRouterPool(
     if ((orKeyCooldown.get(apiKey) ?? 0) > now) continue;
 
     for (let mStep = 0; mStep < OPENROUTER_FREE_SLOTS.length; mStep++) {
-      const model =
+      const slot =
         OPENROUTER_FREE_SLOTS[(startModel + mStep) % OPENROUTER_FREE_SLOTS.length];
-      if ((orModelCooldown.get(model) ?? 0) > Date.now()) continue;
+      if ((orModelCooldown.get(slot.model) ?? 0) > Date.now()) continue;
+
+      const systemContent = slot.supportsJsonSchema
+        ? SYSTEM_PROMPT
+        : `${SYSTEM_PROMPT}\n\nReturn ONLY a valid JSON object strictly matching this JSON Schema (no markdown fences, no extra text):\n${JSON.stringify(strictSchema)}`;
+
+      const buildRequestBody = (includeResponseFormat: boolean) => {
+        const reqBody: Record<string, unknown> = {
+          model: slot.model,
+          max_tokens: 4096,
+          messages: [
+            { role: 'system', content: systemContent },
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text: promptHint
+                    ? `Extract the engineering drawing specification from this image.\nHint: ${promptHint}`
+                    : 'Extract the engineering drawing specification from this image.',
+                },
+                {
+                  type: 'image_url',
+                  image_url: { url: `data:${mimeType};base64,${imageBase64}` },
+                },
+              ],
+            },
+          ],
+        };
+
+        if (includeResponseFormat) {
+          reqBody.plugins = [{ id: 'response-healing' }];
+          reqBody.response_format = slot.supportsJsonSchema
+            ? {
+                type: 'json_schema',
+                json_schema: {
+                  name: 'orthosight_question_solution',
+                  strict: true,
+                  schema: strictSchema,
+                },
+              }
+            : { type: 'json_object' };
+        }
+
+        // Only enforce require_parameters when using strict json_schema
+        if (slot.supportsJsonSchema) {
+          reqBody.provider = { require_parameters: true };
+        }
+
+        return reqBody;
+      };
 
       try {
-        const res = await fetch(OPENROUTER_URL, {
+        let res = await fetch(OPENROUTER_URL, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${apiKey}`,
@@ -145,39 +200,22 @@ async function tryOpenRouterPool(
             'HTTP-Referer': process.env.APP_URL ?? 'https://orthosight-3d.local',
             'X-Title': 'OrthoSight 3D',
           },
-          body: JSON.stringify({
-            model,
-            max_tokens: 4096,
-            provider: { require_parameters: true },
-            plugins: [{ id: 'response-healing' }],
-            response_format: {
-              type: 'json_schema',
-              json_schema: {
-                name: 'orthosight_question_solution',
-                strict: true,
-                schema: strictSchema,
-              },
-            },
-            messages: [
-              { role: 'system', content: SYSTEM_PROMPT },
-              {
-                role: 'user',
-                content: [
-                  {
-                    type: 'text',
-                    text: promptHint
-                      ? `Extract the engineering drawing specification from this image.\nHint: ${promptHint}`
-                      : 'Extract the engineering drawing specification from this image.',
-                  },
-                  {
-                    type: 'image_url',
-                    image_url: { url: `data:${mimeType};base64,${imageBase64}` },
-                  },
-                ],
-              },
-            ],
-          }),
+          body: JSON.stringify(buildRequestBody(true)),
         });
+
+        // Fallback if a !supportsJsonSchema model rejects json_object with 404
+        if (!res.ok && res.status === 404 && !slot.supportsJsonSchema) {
+          res = await fetch(OPENROUTER_URL, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              'Content-Type': 'application/json',
+              'HTTP-Referer': process.env.APP_URL ?? 'https://orthosight-3d.local',
+              'X-Title': 'OrthoSight 3D',
+            },
+            body: JSON.stringify(buildRequestBody(false)),
+          });
+        }
 
         if (!res.ok) {
           const errBody = (await res.json().catch(() => ({}))) as {
@@ -186,7 +224,7 @@ async function tryOpenRouterPool(
           const limitSource = errBody.error?.metadata?.limit_source ?? '';
           const msg = errBody.error?.message ?? `HTTP ${res.status}`;
           diagnostics.push(
-            `${model}[OR#${kIdx + 1}]: ${res.status}${limitSource ? `/${limitSource}` : ''} ${msg.slice(0, 100)}`
+            `${slot.model}[OR#${kIdx + 1}]: ${res.status}${limitSource ? `/${limitSource}` : ''} ${msg.slice(0, 100)}`
           );
 
           if (res.status === 429 && limitSource === 'openrouter_free_tier_per_minute') {
@@ -199,7 +237,7 @@ async function tryOpenRouterPool(
             break; // Credit/auth issue on this key
           }
           if (res.status === 429 || res.status === 502 || res.status === 503) {
-            orModelCooldown.set(model, Date.now() + 45_000);
+            orModelCooldown.set(slot.model, Date.now() + 45_000);
             continue; // Upstream provider saturated -> rotate to next model
           }
           // 404 (require_parameters unsatisfied) or 400 -> skip model slot
@@ -213,7 +251,7 @@ async function tryOpenRouterPool(
         const choice = data.choices?.[0];
         if (!choice?.message?.content || choice.finish_reason === 'length') {
           diagnostics.push(
-            `${model}[OR#${kIdx + 1}]: ${choice?.finish_reason === 'length' ? 'truncated(length)' : 'empty'}`
+            `${slot.model}[OR#${kIdx + 1}]: ${choice?.finish_reason === 'length' ? 'truncated(length)' : 'empty'}`
           );
           continue;
         }
@@ -222,7 +260,7 @@ async function tryOpenRouterPool(
           .replace(/^```(?:json)?\s*|\s*```$/g, '')
           .trim();
         const solution = QuestionSolutionSchema.parse(JSON.parse(cleaned));
-        const resolvedModel = data.model ?? model;
+        const resolvedModel = data.model ?? slot.model;
         return {
           solution,
           modelId: resolvedModel,
@@ -230,7 +268,7 @@ async function tryOpenRouterPool(
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        diagnostics.push(`${model}[OR#${kIdx + 1}]: ERR ${msg.slice(0, 100)}`);
+        diagnostics.push(`${slot.model}[OR#${kIdx + 1}]: ERR ${msg.slice(0, 100)}`);
         continue;
       }
     }
