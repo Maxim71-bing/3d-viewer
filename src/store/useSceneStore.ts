@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { temporal } from 'zundo';
 import type {
+  AiSolveMeta,
   DraftingSettings,
   GizmoMode,
   IsometricViewSettings,
@@ -13,11 +14,91 @@ import type {
   SolidParams,
   SolidTransform,
   StepperState,
+  StepsPanelState,
   TransformTarget,
+  WorkspaceMode,
 } from '../types/scene';
+import type { Construction2DSpec, SolvedConstruction2D } from '../types/construction2d';
+import { clampSolidToFirstQuadrant } from '../geometry/quadrantClamp';
 import { PRESET_TEMPLATES } from './presets';
 
 const INITIAL_PRESET = PRESET_TEMPLATES[0];
+
+const STEPS_LAYOUT_STORAGE_KEY = 'orthosight_steps_panel_layout_v1';
+
+function loadSavedStepsLayout(): Partial<StepsPanelState> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(STEPS_LAYOUT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<StepsPanelState>;
+    const out: Partial<StepsPanelState> = {};
+    if (parsed.mode === 'docked_right' || parsed.mode === 'floating') {
+      out.mode = parsed.mode;
+    }
+    if (typeof parsed.dockWidthPx === 'number' && Number.isFinite(parsed.dockWidthPx)) {
+      out.dockWidthPx = Math.max(280, Math.min(440, parsed.dockWidthPx));
+    }
+    if (
+      parsed.floatingPos &&
+      typeof parsed.floatingPos.x === 'number' &&
+      typeof parsed.floatingPos.y === 'number'
+    ) {
+      out.floatingPos = parsed.floatingPos;
+    }
+    if (
+      parsed.floatingSize &&
+      typeof parsed.floatingSize.w === 'number' &&
+      typeof parsed.floatingSize.h === 'number'
+    ) {
+      out.floatingSize = {
+        w: Math.max(280, Math.min(560, parsed.floatingSize.w)),
+        h: Math.max(260, Math.min(900, parsed.floatingSize.h)),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveStepsLayout(panel: StepsPanelState) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      STEPS_LAYOUT_STORAGE_KEY,
+      JSON.stringify({
+        mode: panel.mode,
+        dockWidthPx: panel.dockWidthPx,
+        floatingPos: panel.floatingPos,
+        floatingSize: panel.floatingSize,
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export const DEFAULT_STEPS_PANEL_STATE: StepsPanelState = {
+  isOpen: true,
+  mode: 'docked_right',
+  dockWidthPx: 336,
+  floatingPos: { x: 860, y: 64 },
+  floatingSize: { w: 340, h: 520 },
+  activeStepIndex: 1,
+  showAllSteps: true,
+  isPlaying: false,
+  ...loadSavedStepsLayout(),
+};
+
+export const DEFAULT_2D_SPEC: Construction2DSpec = {
+  topic: 'conic_curve',
+  kind: 'ellipse',
+  focusToDirectrixMm: 50,
+  eccentricityNum: 2,
+  eccentricityDen: 3,
+  tangentAtDistMm: 45,
+};
 
 export const DEFAULT_ISOMETRIC_SETTINGS: IsometricViewSettings = {
   visible: true,
@@ -133,6 +214,16 @@ function defaultSolidForKind(
 
 export interface SceneStoreState extends SceneSnapshot {
   // Transient UI & viewport state (excluded from Undo/Redo)
+  workspaceMode: WorkspaceMode;
+  construction2DSpec: Construction2DSpec;
+  construction2D: SolvedConstruction2D | null;
+  stepsPanel: StepsPanelState;
+  aiMeta: AiSolveMeta | null;
+  requested3DAction: {
+    action: 'open_true_shape' | 'open_development' | 'open_isometric';
+    nonce: number;
+  } | null;
+
   selectedSolidId: string | null;
   transformTarget: TransformTarget;
   gizmoMode: GizmoMode;
@@ -145,6 +236,15 @@ export interface SceneStoreState extends SceneSnapshot {
   orthoPanYTop: number;
 
   // Actions
+  setWorkspaceMode: (mode: WorkspaceMode) => void;
+  setConstruction2DSpec: (spec: Construction2DSpec) => void;
+  setSolvedConstruction2D: (solved: SolvedConstruction2D | null) => void;
+  updateStepsPanel: (patch: Partial<StepsPanelState>) => void;
+  setAiMeta: (meta: AiSolveMeta | null) => void;
+  trigger3DAction: (
+    action: 'open_true_shape' | 'open_development' | 'open_isometric'
+  ) => void;
+
   selectSolid: (id: string | null) => void;
   setTransformTarget: (target: TransformTarget) => void;
   setGizmoMode: (mode: GizmoMode) => void;
@@ -189,6 +289,13 @@ export const useSceneStore = create<SceneStoreState>()(
   temporal(
     (set, get) => ({
       ...initialCopy,
+      workspaceMode: '3d',
+      construction2DSpec: DEFAULT_2D_SPEC,
+      construction2D: null,
+      stepsPanel: { ...DEFAULT_STEPS_PANEL_STATE },
+      aiMeta: null,
+      requested3DAction: null,
+
       isometric: { ...DEFAULT_ISOMETRIC_SETTINGS, ...(initialCopy.isometric ?? {}) },
       stepper: { ...DEFAULT_STEPPER_STATE, ...(initialCopy.stepper ?? {}) },
       selectedSolidId: initialCopy.solids[0]?.id ?? null,
@@ -199,6 +306,37 @@ export const useSceneStore = create<SceneStoreState>()(
       orthoPanX: 0,
       orthoPanYFront: 42,
       orthoPanYTop: 55,
+
+      setWorkspaceMode: (workspaceMode) =>
+        set((state) => ({
+          workspaceMode,
+          stepsPanel: { ...state.stepsPanel, isPlaying: false },
+        })),
+
+      setConstruction2DSpec: (construction2DSpec) => set({ construction2DSpec }),
+
+      setSolvedConstruction2D: (construction2D) => set({ construction2D }),
+
+      updateStepsPanel: (patch) =>
+        set((state) => {
+          const next: StepsPanelState = { ...state.stepsPanel, ...patch };
+          if (
+            patch.mode !== undefined ||
+            patch.dockWidthPx !== undefined ||
+            patch.floatingPos !== undefined ||
+            patch.floatingSize !== undefined
+          ) {
+            saveStepsLayout(next);
+          }
+          return { stepsPanel: next };
+        }),
+
+      setAiMeta: (aiMeta) => set({ aiMeta }),
+
+      trigger3DAction: (action) =>
+        set({
+          requested3DAction: { action, nonce: Date.now() },
+        }),
 
       selectSolid: (id) =>
         set({
@@ -456,7 +594,12 @@ export const useSceneStore = create<SceneStoreState>()(
       updateSolidParams: (id, patch) =>
         set((state) => ({
           solids: state.solids.map((s) =>
-            s.id === id ? { ...s, params: { ...s.params, ...patch } } : s
+            s.id === id
+              ? clampSolidToFirstQuadrant(
+                  { ...s, params: { ...s.params, ...patch } },
+                  { minHP: 0, minVP: 0.5 }
+                )
+              : s
           ),
           activePresetId: null,
         })),
@@ -464,7 +607,12 @@ export const useSceneStore = create<SceneStoreState>()(
       updateSolidTransform: (id, patch) =>
         set((state) => {
           const nextSolids = state.solids.map((s) =>
-            s.id === id ? { ...s, transform: { ...s.transform, ...patch } } : s
+            s.id === id
+              ? clampSolidToFirstQuadrant(
+                  { ...s, transform: { ...s.transform, ...patch } },
+                  { minHP: 0, minVP: 0.5 }
+                )
+              : s
           );
           const updatedSolid = nextSolids.find((s) => s.id === id);
           let nextStepper = state.stepper;

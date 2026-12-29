@@ -13,12 +13,7 @@ import {
   type DualHLRResult,
   type PerspectiveHLRResult,
 } from '../projection/hlrProjection';
-import {
-  CUBE_DIRECTIONS,
-  CUBE_UPS,
-  createViewerDepthMaterial,
-  VIEWER_MAX_DIST,
-} from '../shaders/visibilityShader';
+import { VIEWER_MAX_DIST } from '../shaders/visibilityShader';
 import { useSceneStore } from '../store/useSceneStore';
 import type { IsometricDirection, PerspViewMode } from '../types/scene';
 import {
@@ -29,6 +24,8 @@ import {
 import { PerspOverlay2D } from './PerspOverlay2D';
 import { SolidSceneObject } from './SolidSceneObject';
 import { TrueShapePanel } from './TrueShapePanel';
+import { usePass1Depth } from './usePass1Depth';
+import { useViewportRects } from './useViewportRects';
 
 const ISO_DIR_VECTORS: Record<IsometricDirection, [number, number, number]> = {
   NE: [1, 1, 1],
@@ -231,41 +228,46 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     };
   }, [stepper.enabled, stepper.animateTransition, stepper.activeStageIndex, stepper.stages]);
 
-  // Offscreen render targets & cameras for Pass 1 (Virtual Pseudo-Viewer)
-  const pass1 = useMemo(() => {
-    const cubeRT = new THREE.WebGLCubeRenderTarget(1024, {
-      format: THREE.RGBAFormat,
-      type: THREE.UnsignedByteType,
-      minFilter: THREE.NearestFilter,
-      magFilter: THREE.NearestFilter,
-      generateMipmaps: false,
-      depthBuffer: true,
-    });
-    const dirRT = new THREE.WebGLRenderTarget(2048, 2048, {
-      format: THREE.RGBAFormat,
-      type: THREE.UnsignedByteType,
-      minFilter: THREE.NearestFilter,
-      magFilter: THREE.NearestFilter,
-      generateMipmaps: false,
-      depthBuffer: true,
-    });
-    const cubeCam = new THREE.PerspectiveCamera(90, 1, 0.5, VIEWER_MAX_DIST);
-    const dirCam = new THREE.PerspectiveCamera(55, 1, 1.0, VIEWER_MAX_DIST);
-    const pipCam = new THREE.PerspectiveCamera(55, 1.33, 1.0, VIEWER_MAX_DIST);
-    const frontCam = new THREE.OrthographicCamera(-100, 100, 100, -100, 1, 1000);
-    const topCam = new THREE.OrthographicCamera(-100, 100, 100, -100, 1, 1000);
-    const depthMat = createViewerDepthMaterial();
+  // Offscreen render targets & dirty-flagged Pass 1 depth pass
+  const { pass1, depthDirtyRef, runPass1Depth } = usePass1Depth({
+    solids,
+    viewer,
+    sectionPlane,
+  });
 
-    return { cubeRT, dirRT, cubeCam, dirCam, pipCam, frontCam, topCam, depthMat };
-  }, []);
-
+  const canvasElRef = useRef<HTMLCanvasElement | null>(gl.domElement);
   useEffect(() => {
-    return () => {
-      pass1.cubeRT.dispose();
-      pass1.dirRT.dispose();
-      pass1.depthMat.dispose();
-    };
-  }, [pass1]);
+    canvasElRef.current = gl.domElement;
+  }, [gl]);
+
+  const rectRefsObj = useMemo(
+    () => ({
+      canvasElRef,
+      perspRef: refs.perspRef,
+      isoRef: refs.isoRef,
+      frontRef: refs.frontRef,
+      topRef: refs.topRef,
+      pipRef: refs.pipRef,
+    }),
+    [refs.perspRef, refs.isoRef, refs.frontRef, refs.topRef, refs.pipRef]
+  );
+  const { rectsRef } = useViewportRects(rectRefsObj);
+
+  const scratch = useMemo(
+    () => ({
+      storedPos: new THREE.Vector3(),
+      storedTarget: new THREE.Vector3(),
+      vDir: new THREE.Vector3(),
+      viewerViewProj: new THREE.Matrix4(),
+      clampBox: new THREE.Box3(),
+      isoDirVec: new THREE.Vector3(),
+      isoRight: new THREE.Vector3(),
+      isoUp: new THREE.Vector3(),
+      pannedTarget: new THREE.Vector3(),
+      worldUp: new THREE.Vector3(0, 1, 0),
+    }),
+    []
+  );
 
   // Build world-space section slice cap & 45-deg hatch lines
   const sectionSlice = useMemo(() => {
@@ -367,7 +369,6 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
   }, [localGazeConeGeo]);
 
   // Helper vectors reused every frame
-  const lookTargetTmp = useMemo(() => new THREE.Vector3(), []);
   const viewDirTmp = useMemo(() => new THREE.Vector3(), []);
   const liveViewerPosTmp = useMemo(() => new THREE.Vector3(), []);
   const liveViewerTargetTmp = useMemo(() => new THREE.Vector3(), []);
@@ -408,20 +409,22 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       }
     }
 
-    const canvasRect = gl.domElement.getBoundingClientRect();
-    const perspRect = refs.perspRef.current?.getBoundingClientRect();
-    const isoRect = refs.isoRef.current?.getBoundingClientRect();
-    const frontRect = refs.frontRef.current?.getBoundingClientRect();
-    const topRect = refs.topRef.current?.getBoundingClientRect();
-    const pipRect = refs.pipRef.current?.getBoundingClientRect();
+    const {
+      canvas: canvasRect,
+      persp: perspRect,
+      iso: isoRect,
+      front: frontRect,
+      top: topRect,
+      pip: pipRect,
+    } = rectsRef.current;
 
-    if (!perspRect || canvasRect.width < 10 || canvasRect.height < 10) return;
+    if (!canvasRect || !perspRect || canvasRect.width < 10 || canvasRect.height < 10) return;
 
     const sec = resolveSectionPlane(sectionPlane);
 
     // Resolve live viewer pose (uses live gizmo transform while dragging for 60fps updates!)
-    const storedPos = new THREE.Vector3(...viewer.position);
-    const storedTarget = new THREE.Vector3(...viewer.target);
+    const storedPos = scratch.storedPos.set(...viewer.position);
+    const storedTarget = scratch.storedTarget.set(...viewer.target);
     const aimDist = Math.max(20, storedPos.distanceTo(storedTarget));
 
     if (
@@ -448,7 +451,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
 
     const vPos = liveViewerPosTmp;
     const vTarget = liveViewerTargetTmp;
-    const vDir = vTarget.clone().sub(vPos);
+    const vDir = scratch.vDir.copy(vTarget).sub(vPos);
     if (vDir.lengthSq() < 1e-6) vDir.set(0, -0.3, -1);
     vDir.normalize();
 
@@ -456,7 +459,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     scene.updateMatrixWorld();
 
     // =========================================================================
-    // PASS 1: Virtual Pseudo-Viewer Offscreen Depth Pass
+    // PASS 1: Virtual Pseudo-Viewer Offscreen Depth Pass (Dirty-Flagged)
     // =========================================================================
     const prevHelpersVis = helpersGroupRef.current?.visible ?? true;
     const prevTransformVis = transformWrapperRef.current?.visible ?? true;
@@ -467,51 +470,25 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       toggle(false, false, orthoZoom);
     }
 
-    pass1.depthMat.uniforms.uViewerPos.value.copy(vPos);
-    pass1.depthMat.uniforms.uSectionEnabled.value = sec.enabled ? 1.0 : 0.0;
-    pass1.depthMat.uniforms.uSectionOrigin.value.copy(sec.origin);
-    pass1.depthMat.uniforms.uSectionNormal.value.copy(sec.normal);
+    const { center: sceneCenter, radius: sceneRadius } = cachedSceneBounds;
+    const uMaxDist = Math.max(600, sceneRadius * 4 + vPos.distanceTo(sceneCenter));
 
-    scene.overrideMaterial = pass1.depthMat;
-    gl.setScissorTest(false);
-    gl.setClearColor('#ffffff', 1);
+    runPass1Depth({
+      gl,
+      scene,
+      liveViewerPos: vPos,
+      liveViewerTarget: vTarget,
+      viewerMode: viewer.mode,
+      fovDeg: viewer.fovDeg,
+      secEnabled: sec.enabled,
+      secOrigin: sec.origin,
+      secNormal: sec.normal,
+      uMaxDist,
+      viewerViewProj: scratch.viewerViewProj,
+      helpersGroup: helpersGroupRef.current,
+      forceDirty: isGizmoDraggingRef.current || stageAnimRef.current !== null,
+    });
 
-    if (viewer.mode === 'omnidirectional') {
-      pass1.cubeCam.position.copy(vPos);
-      for (let face = 0; face < 6; face++) {
-        pass1.cubeCam.up.copy(CUBE_UPS[face]);
-        lookTargetTmp.copy(vPos).add(CUBE_DIRECTIONS[face]);
-        pass1.cubeCam.lookAt(lookTargetTmp);
-        pass1.cubeCam.updateMatrixWorld();
-        gl.setRenderTarget(pass1.cubeRT, face);
-        gl.clear(true, true, true);
-        gl.render(scene, pass1.cubeCam);
-      }
-    } else {
-      pass1.dirCam.fov = viewer.fovDeg;
-      pass1.dirCam.aspect = 1.0;
-      pass1.dirCam.near = 1.0;
-      pass1.dirCam.far = VIEWER_MAX_DIST;
-      pass1.dirCam.position.copy(vPos);
-      pass1.dirCam.up.set(0, 1, 0);
-      pass1.dirCam.lookAt(vTarget);
-      pass1.dirCam.updateProjectionMatrix();
-      pass1.dirCam.updateMatrixWorld();
-      pass1.dirCam.matrixWorldInverse.copy(pass1.dirCam.matrixWorld).invert();
-
-      gl.setRenderTarget(pass1.dirRT);
-      gl.clear(true, true, true);
-      gl.render(scene, pass1.dirCam);
-    }
-
-    gl.setRenderTarget(null);
-    scene.overrideMaterial = null;
-
-    // Update shared Pass 2 uniforms on all solid materials
-    const viewerViewProj = new THREE.Matrix4().multiplyMatrices(
-      pass1.dirCam.projectionMatrix,
-      pass1.dirCam.matrixWorldInverse
-    );
     const cosHalfFov = Math.cos(THREE.MathUtils.degToRad(viewer.fovDeg * 0.5));
 
     for (const mat of solidMaterialsRef.current.values()) {
@@ -519,9 +496,10 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       mat.uniforms.uViewerDir.value.copy(vDir);
       mat.uniforms.uViewerMode.value = viewer.mode === 'omnidirectional' ? 0.0 : 1.0;
       mat.uniforms.uViewerCosHalfFov.value = cosHalfFov;
-      (mat.uniforms.uViewerViewProj.value as THREE.Matrix4).copy(viewerViewProj);
+      (mat.uniforms.uViewerViewProj.value as THREE.Matrix4).copy(scratch.viewerViewProj);
       mat.uniforms.uCubeDepthMap.value = pass1.cubeRT.texture;
       mat.uniforms.uDirDepthMap.value = pass1.dirRT.texture;
+      mat.uniforms.uMaxDist.value = uMaxDist;
       mat.uniforms.uHighlightStyle.value =
         viewer.highlightStyle === 'hatch_shadow' ? 1.0 : 0.0;
       mat.uniforms.uSectionEnabled.value = sec.enabled ? 1.0 : 0.0;
@@ -698,7 +676,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       isoRect.width > 4 &&
       isoRect.height > 4
     ) {
-      const { center, radius } = computeVisibleBounds();
+      const { center, radius } = cachedSceneBounds;
       const isoAspect = isoRect.width / isoRect.height;
       const isoHalfH = (radius * 1.25) / Math.max(0.25, refs.isoZoom);
       const isoHalfW = isoHalfH * isoAspect;
@@ -709,14 +687,13 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       isoCam.zoom = 1;
 
       const rawDir = ISO_DIR_VECTORS[isometric.direction];
-      const dirVec = new THREE.Vector3(rawDir[0], rawDir[1], rawDir[2]).normalize();
-      // Build screen-space right & up basis for isometric panning
-      const isoRight = new THREE.Vector3()
-        .crossVectors(new THREE.Vector3(0, 1, 0), dirVec)
+      const dirVec = scratch.isoDirVec.set(rawDir[0], rawDir[1], rawDir[2]).normalize();
+      const isoRight = scratch.isoRight
+        .crossVectors(scratch.worldUp, dirVec)
         .normalize();
-      const isoUp = new THREE.Vector3().crossVectors(dirVec, isoRight).normalize();
-      const pannedTarget = center
-        .clone()
+      const isoUp = scratch.isoUp.crossVectors(dirVec, isoRight).normalize();
+      const pannedTarget = scratch.pannedTarget
+        .copy(center)
         .addScaledVector(isoRight, refs.isoPanX)
         .addScaledVector(isoUp, refs.isoPanY);
 
@@ -833,6 +810,61 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     };
   }, []);
 
+  const cachedSceneBounds = useMemo(() => {
+    const box = new THREE.Box3();
+    for (const solid of solids) {
+      if (!solid.visible) continue;
+      const asset = buildSolidAsset(solid);
+      const mat = buildSolidWorldMatrix(solid);
+      asset.geometry.computeBoundingBox();
+      if (asset.geometry.boundingBox) {
+        const b = asset.geometry.boundingBox.clone().applyMatrix4(mat);
+        box.union(b);
+      }
+      disposeSolidAsset(asset);
+    }
+    if (box.isEmpty()) {
+      return { center: new THREE.Vector3(0, 26, 52), radius: 62 };
+    }
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    return {
+      center,
+      radius: Math.max(45, size.length() * 0.55),
+    };
+  }, [solids]);
+
+  const planeSpan = Math.max(320, Math.ceil(cachedSceneBounds.radius * 4 / 20) * 20);
+  const planeDepth = Math.max(160, Math.ceil(planeSpan * 0.55));
+  const xyLinePositions = useMemo(
+    () => new Float32Array([-planeSpan * 0.5, 0.1, 0.1, planeSpan * 0.5, 0.1, 0.1]),
+    [planeSpan]
+  );
+  const secQuat = useMemo(
+    () =>
+      new THREE.Quaternion().setFromUnitVectors(
+        new THREE.Vector3(0, 0, 1),
+        secInfo.normal
+      ),
+    [secInfo.normal]
+  );
+
+  const clampGizmoToFirstQuadrant = useCallback(() => {
+    if (!gizmoObj || transformTarget !== 'solid') return;
+    gizmoObj.updateMatrixWorld(true);
+    scratch.clampBox.makeEmpty();
+    scratch.clampBox.expandByObject(gizmoObj, true);
+    if (scratch.clampBox.isEmpty()) return;
+    if (scratch.clampBox.min.y < 0) {
+      gizmoObj.position.y += -scratch.clampBox.min.y;
+    }
+    if (scratch.clampBox.min.z < 0.5) {
+      gizmoObj.position.z += 0.5 - scratch.clampBox.min.z;
+    }
+    gizmoObj.updateMatrixWorld(true);
+    depthDirtyRef.current = true;
+  }, [gizmoObj, transformTarget, scratch, depthDirtyRef]);
+
   const orbitInitializedRef = useRef(false);
   useEffect(() => {
     if (orbitRef.current && !orbitInitializedRef.current) {
@@ -909,13 +941,16 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
       <group ref={helpersGroupRef}>
         <group ref={perspGridPlanesRef}>
           {drafting.showGrid && (
-            <gridHelper args={[320, 32, '#94a3b8', '#cbd5e1']} position={[0, 0.02, 80]} />
+            <gridHelper
+              args={[planeSpan, Math.round(planeSpan / 10), '#94a3b8', '#cbd5e1']}
+              position={[0, 0.02, planeDepth * 0.5]}
+            />
           )}
 
           {/* Horizontal Plane (HP: Y = 0, Z >= 0) */}
           {drafting.showHPPlane && (
-            <mesh position={[0, 0, 80]} rotation={[-Math.PI / 2, 0, 0]}>
-              <planeGeometry args={[320, 160]} />
+            <mesh position={[0, 0, planeDepth * 0.5]} rotation={[-Math.PI / 2, 0, 0]}>
+              <planeGeometry args={[planeSpan, planeDepth]} />
               <meshBasicMaterial
                 color="#0284c7"
                 transparent
@@ -928,8 +963,8 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
 
           {/* Vertical Plane (VP: Z = 0, Y >= 0) */}
           {drafting.showVPPlane && (
-            <mesh position={[0, 75, 0]}>
-              <planeGeometry args={[320, 150]} />
+            <mesh position={[0, planeDepth * 0.5, 0]}>
+              <planeGeometry args={[planeSpan, planeDepth]} />
               <meshBasicMaterial
                 color="#0f766e"
                 transparent
@@ -944,25 +979,16 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
         {/* 3D Reference Line X-Y along +X axis (Y = 0, Z = 0) */}
         <lineSegments>
           <bufferGeometry>
-            <bufferAttribute
-              attach="attributes-position"
-              args={[new Float32Array([-160, 0.1, 0.1, 160, 0.1, 0.1]), 3]}
-            />
+            <bufferAttribute attach="attributes-position" args={[xyLinePositions, 3]} />
           </bufferGeometry>
           <lineBasicMaterial color="#0f172a" />
         </lineSegments>
 
         {/* Cutting Plane Translucent Guide in 3D */}
         {secInfo.enabled && (
-          <group
-            position={secInfo.origin}
-            quaternion={new THREE.Quaternion().setFromUnitVectors(
-              new THREE.Vector3(0, 0, 1),
-              secInfo.normal
-            )}
-          >
+          <group position={secInfo.origin} quaternion={secQuat}>
             <mesh>
-              <planeGeometry args={[180, 180]} />
+              <planeGeometry args={[planeSpan * 0.65, planeSpan * 0.65]} />
               <meshBasicMaterial
                 color="#ef4444"
                 transparent
@@ -1036,6 +1062,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
             mode={gizmoMode}
             space={transformTarget === 'viewer' && gizmoMode === 'rotate' ? 'local' : 'world'}
             size={0.95}
+            onChange={clampGizmoToFirstQuadrant}
             onMouseDown={() => {
               isGizmoDraggingRef.current = true;
               if (orbitRef.current) orbitRef.current.enabled = false;
@@ -1071,11 +1098,13 @@ export function ViewportWorkspace() {
     setPerspEl(el);
   }, []);
 
+  const workspaceMode = useSceneStore((s) => s.workspaceMode);
   const solids = useSceneStore((s) => s.solids);
   const viewer = useSceneStore((s) => s.viewer);
   const sectionPlane = useSceneStore((s) => s.sectionPlane);
   const drafting = useSceneStore((s) => s.drafting);
   const isometric = useSceneStore((s) => s.isometric);
+  const pipWheelTimerRef = useRef<number | null>(null);
   const stepper = useSceneStore((s) => s.stepper);
   const transformTarget = useSceneStore((s) => s.transformTarget);
   const gizmoMode = useSceneStore((s) => s.gizmoMode);
@@ -1261,25 +1290,17 @@ export function ViewportWorkspace() {
     perspCamTick,
   ]);
 
-  // Exact BVH HLR & vertex labels for Dedicated Isometric Viewport
-  const isoHlrResult: PerspectiveHLRResult | null = useMemo(() => {
-    const cam = isoCameraRef.current;
-    const needsOverlay =
-      isometric.visible && (isometric.useExactVectorHLR || isometric.showLabels);
-    if (!needsOverlay || !cam || isoSize.width < 10 || isoSize.height < 10) {
-      return null;
-    }
-    // Ensure isoCam matrix & projection match latest direction/zoom/pan before BVH raycast
+  const cachedIsoBounds = useMemo(() => {
     const box = new THREE.Box3();
     for (const solid of solids) {
       if (!solid.visible) continue;
       const asset = buildSolidAsset(solid);
       const mat = buildSolidWorldMatrix(solid);
-      const g = asset.geometry.clone();
-      g.applyMatrix4(mat);
-      g.computeBoundingBox();
-      if (g.boundingBox) box.union(g.boundingBox);
-      g.dispose();
+      asset.geometry.computeBoundingBox();
+      if (asset.geometry.boundingBox) {
+        const b = asset.geometry.boundingBox.clone().applyMatrix4(mat);
+        box.union(b);
+      }
       disposeSolidAsset(asset);
     }
     const center = box.isEmpty()
@@ -1289,6 +1310,18 @@ export function ViewportWorkspace() {
       ? new THREE.Vector3(60, 60, 60)
       : box.getSize(new THREE.Vector3());
     const radius = Math.max(45, size.length() * 0.55);
+    return { center, radius };
+  }, [solids]);
+
+  // Exact BVH HLR & vertex labels for Dedicated Isometric Viewport
+  const isoHlrResult: PerspectiveHLRResult | null = useMemo(() => {
+    const cam = isoCameraRef.current;
+    const needsOverlay =
+      isometric.visible && (isometric.useExactVectorHLR || isometric.showLabels);
+    if (!needsOverlay || !cam || isoSize.width < 10 || isoSize.height < 10) {
+      return null;
+    }
+    const { center, radius } = cachedIsoBounds;
     const isoAspect = isoSize.width / isoSize.height;
     const isoHalfH = (radius * 1.25) / Math.max(0.25, isoZoom);
     const isoHalfW = isoHalfH * isoAspect;
@@ -1495,6 +1528,17 @@ export function ViewportWorkspace() {
   const handlePipWheel = useCallback(
     (e: React.WheelEvent) => {
       e.stopPropagation();
+      const temporal = useSceneStore.temporal.getState();
+      if (pipWheelTimerRef.current === null) {
+        temporal.pause();
+      } else {
+        window.clearTimeout(pipWheelTimerRef.current);
+      }
+      pipWheelTimerRef.current = window.setTimeout(() => {
+        pipWheelTimerRef.current = null;
+        useSceneStore.temporal.getState().resume();
+      }, 250);
+
       if (viewer.mode === 'cone_fov') {
         const nextFov = THREE.MathUtils.clamp(
           viewer.fovDeg + (e.deltaY > 0 ? 3 : -3),
@@ -1575,6 +1619,7 @@ export function ViewportWorkspace() {
       {/* Shared Single WebGL Context */}
       <div className="absolute inset-0">
         <Canvas
+          frameloop={workspaceMode === '3d' ? 'always' : 'never'}
           dpr={[1, 2]}
           camera={{ fov: 42, near: 0.5, far: 2000, position: [148, 122, 188] }}
           gl={{ antialias: true, stencil: true, powerPreference: 'high-performance' }}

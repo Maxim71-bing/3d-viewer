@@ -25,11 +25,20 @@ export function resolveSectionPlane(state: SectionPlaneState): SectionPlaneInfo 
   } else if (state.axis === 'vertical_vp') {
     origin = new THREE.Vector3(0, 0, state.positionMm);
     normal = new THREE.Vector3(0, 0, 1);
+  } else if (state.axis === 'inclined_vp') {
+    // Cutting plane perpendicular to HP, inclined to VP at tiltDeg around Y
+    const rad = THREE.MathUtils.degToRad(state.tiltDeg);
+    origin = new THREE.Vector3(0, 0, state.positionMm);
+    normal = new THREE.Vector3(-Math.sin(rad), 0, Math.cos(rad)).normalize();
   } else {
     // Inclined cutting plane (perpendicular to VP, inclined to HP at tiltDeg around Z)
     const rad = THREE.MathUtils.degToRad(state.tiltDeg);
     origin = new THREE.Vector3(0, state.positionMm, 0);
     normal = new THREE.Vector3(-Math.sin(rad), Math.cos(rad), 0).normalize();
+  }
+
+  if (state.originWorld) {
+    origin = new THREE.Vector3(...state.originWorld);
   }
 
   if (state.flip) {
@@ -150,20 +159,29 @@ export function computeSectionSlice(
       const dC = pC.clone().sub(planeOrigin).dot(n);
 
       const eps = 1e-4;
-      const hits: THREE.Vector3[] = [];
+      const verts = [pA, pB, pC];
+      const dists = [dA, dB, dC];
+      const onPlaneCount = dists.filter((d) => Math.abs(d) <= eps).length;
+      if (onPlaneCount === 3) continue; // Skip coplanar cap faces; adjacent faces emit the boundary
 
-      const checkEdge = (v1: THREE.Vector3, v2: THREE.Vector3, d1: number, d2: number) => {
-        if ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) {
+      const rawHits: THREE.Vector3[] = [];
+      for (let e = 0; e < 3; e++) {
+        const next = (e + 1) % 3;
+        const d1 = dists[e];
+        const d2 = dists[next];
+        if (Math.abs(d1) <= eps) {
+          rawHits.push(verts[e].clone());
+        } else if ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) {
           const t = d1 / (d1 - d2);
-          hits.push(new THREE.Vector3().lerpVectors(v1, v2, t));
-        } else if (Math.abs(d1) <= eps && Math.abs(d2) > eps) {
-          hits.push(v1.clone());
+          rawHits.push(new THREE.Vector3().lerpVectors(verts[e], verts[next], t));
         }
-      };
+      }
 
-      checkEdge(pA, pB, dA, dB);
-      checkEdge(pB, pC, dB, dC);
-      checkEdge(pC, pA, dC, dA);
+      // Deduplicate hits within 1e-3 mm
+      const hits: THREE.Vector3[] = [];
+      for (const h of rawHits) {
+        if (!hits.some((u) => u.distanceToSquared(h) < 1e-6)) hits.push(h);
+      }
 
       if (hits.length >= 2) {
         const a3 = hits[0];
@@ -297,10 +315,13 @@ export function computeSectionSlice(
         if (ccwPoly.length <= 14) {
           for (let k = 0; k < ccwPoly.length; k++) {
             const [vx, vy] = ccwPoly[k];
-            // Deduplicate very close vertices
+            // Deduplicate very close vertices (including closing vertex against ccwPoly[0])
             if (
-              k > 0 &&
-              Math.hypot(vx - ccwPoly[k - 1][0], vy - ccwPoly[k - 1][1]) < 0.3
+              (k > 0 &&
+                Math.hypot(vx - ccwPoly[k - 1][0], vy - ccwPoly[k - 1][1]) < 0.3) ||
+              (k === ccwPoly.length - 1 &&
+                k > 0 &&
+                Math.hypot(vx - ccwPoly[0][0], vy - ccwPoly[0][1]) < 0.3)
             ) {
               continue;
             }
@@ -356,8 +377,9 @@ export function computeSectionSlice(
     maxY = 30;
   }
 
+  const angleCos = Math.abs(n.y) < 0.05 ? Math.abs(n.z) : Math.abs(n.y);
   const planeAngleDeg =
-    Math.round(THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(Math.abs(n.y), 0, 1))) * 10) /
+    Math.round(THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(angleCos, 0, 1))) * 10) /
     10;
 
   return {

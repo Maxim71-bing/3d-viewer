@@ -42,6 +42,9 @@ function getPivotOffset(
   if (pivotMode === 'base_edge') {
     return new THREE.Vector3(edgeOffsetX, 0, 0);
   }
+  if (pivotMode === 'base_corner') {
+    return new THREE.Vector3(rBot, 0, 0);
+  }
   return new THREE.Vector3(0, 0, 0);
 }
 
@@ -63,9 +66,10 @@ function buildPolygonalSolid(solid: SolidEntity): BuiltSolidAsset {
   const rBot = aBot / (2 * sinHalf);
   const rTop = aTop > 0 ? aTop / (2 * sinHalf) : 0;
 
-  // Put leftmost base edge (vertices 0 and 1) parallel to Z axis at x = -rBot * cos(PI/N)
-  // so shifting by +rBot * cos(PI/N) places that edge at X = 0 for clean positive tiltZ onto HP.
-  const startAngle = Math.PI - Math.PI / N;
+  // For base_corner, bake the azimuth offset directly into startAngle so vertex 0 is at (-rBot, 0, 0)
+  // and rotationDeg[1] stays 0 during Stage 1 & 2.
+  const isCornerPivot = solid.transform.pivotMode === 'base_corner';
+  const startAngle = isCornerPivot ? Math.PI : Math.PI - Math.PI / N;
   const edgeOffsetX = rBot * cosHalf;
   const pivotOffset = getPivotOffset(
     solid.transform.pivotMode,

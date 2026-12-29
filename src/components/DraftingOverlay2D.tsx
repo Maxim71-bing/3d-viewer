@@ -54,8 +54,35 @@ export function DraftingOverlay2D({
     return computeMultiStageLayout(solids, sectionPlane, stepper);
   }, [isMultiStage2D, solids, sectionPlane, stepper]);
 
+  const worldFeatureVertices = useMemo(() => {
+    if (isMultiStage2D) return [];
+    const out: Array<{ id: string; baseLabel: string; x: number; y: number; z: number }> = [];
+    for (const solid of solids) {
+      if (!solid.visible) continue;
+      const asset = buildSolidAsset(solid);
+      const mat = buildSolidWorldMatrix(solid);
+      for (const fv of asset.featureVertices) {
+        const wp = fv.localPos.clone().applyMatrix4(mat);
+        out.push({
+          id: fv.id,
+          baseLabel: fv.baseLabel,
+          x: wp.x,
+          y: wp.y,
+          z: wp.z,
+        });
+      }
+      disposeSolidAsset(asset);
+    }
+    return out;
+  }, [solids, isMultiStage2D]);
+
   const projectedData = useMemo(() => {
-    if (!metrics || metrics.frontRect.width < 10 || metrics.topRect.width < 10) {
+    if (
+      isMultiStage2D ||
+      !metrics ||
+      metrics.frontRect.width < 10 ||
+      metrics.topRect.width < 10
+    ) {
       return null;
     }
 
@@ -84,61 +111,52 @@ export function DraftingOverlay2D({
     const labelsTop: Array<{ key: string; text: string; x: number; y: number }> = [];
     const projectors: Array<{ key: string; x: number; y1: number; y2: number }> = [];
 
-    for (const solid of solids) {
-      if (!solid.visible) continue;
-      const asset = buildSolidAsset(solid);
-      const mat = buildSolidWorldMatrix(solid);
+    for (const fv of worldFeatureVertices) {
+      const fx = mapFrontX(fv.x);
+      const fy = mapFrontY(fv.y);
+      const tx = mapTopX(fv.x);
+      const ty = mapTopY(fv.z);
 
-      for (const fv of asset.featureVertices) {
-        const wp = fv.localPos.clone().applyMatrix4(mat);
-        const fx = mapFrontX(wp.x);
-        const fy = mapFrontY(wp.y);
-        const tx = mapTopX(wp.x);
-        const ty = mapTopY(wp.z);
+      const inFrontY =
+        fy >= metrics.frontRect.top + 4 &&
+        fy <= metrics.frontRect.top + metrics.frontRect.height - 4;
+      const inTopY =
+        ty >= metrics.topRect.top + 4 &&
+        ty <= metrics.topRect.top + metrics.topRect.height - 4;
+      const inX = fx >= 6 && fx <= metrics.sheetWidth - 6;
 
-        const inFrontY =
-          fy >= metrics.frontRect.top + 4 &&
-          fy <= metrics.frontRect.top + metrics.frontRect.height - 4;
-        const inTopY =
-          ty >= metrics.topRect.top + 4 &&
-          ty <= metrics.topRect.top + metrics.topRect.height - 4;
-        const inX = fx >= 6 && fx <= metrics.sheetWidth - 6;
-
-        if (inX && inFrontY) {
-          labelsFront.push({
-            key: `${fv.id}-f`,
-            text: `${fv.baseLabel}'`,
-            x: fx,
-            y: fy,
-          });
-        }
-        if (inX && inTopY) {
-          labelsTop.push({
-            key: `${fv.id}-t`,
-            text: fv.baseLabel,
-            x: tx,
-            y: ty,
-          });
-        }
-        if (inX) {
-          projectors.push({
-            key: `${fv.id}-p`,
-            x: fx,
-            y1: THREE.MathUtils.clamp(
-              fy,
-              metrics.frontRect.top + 2,
-              metrics.frontRect.top + metrics.frontRect.height
-            ),
-            y2: THREE.MathUtils.clamp(
-              ty,
-              metrics.topRect.top,
-              metrics.topRect.top + metrics.topRect.height - 2
-            ),
-          });
-        }
+      if (inX && inFrontY) {
+        labelsFront.push({
+          key: `${fv.id}-f`,
+          text: `${fv.baseLabel}'`,
+          x: fx,
+          y: fy,
+        });
       }
-
-      disposeSolidAsset(asset);
+      if (inX && inTopY) {
+        labelsTop.push({
+          key: `${fv.id}-t`,
+          text: fv.baseLabel,
+          x: tx,
+          y: ty,
+        });
+      }
+      if (inX) {
+        projectors.push({
+          key: `${fv.id}-p`,
+          x: fx,
+          y1: THREE.MathUtils.clamp(
+            fy,
+            metrics.frontRect.top + 2,
+            metrics.frontRect.top + metrics.frontRect.height
+          ),
+          y2: THREE.MathUtils.clamp(
+            ty,
+            metrics.topRect.top,
+            metrics.topRect.top + metrics.topRect.height - 2
+          ),
+        });
+      }
     }
 
     const hpDatumY = mapFrontY(0);
@@ -155,9 +173,17 @@ export function DraftingOverlay2D({
       hpDatumY,
       vpDatumY,
     };
-  }, [solids, orthoZoom, orthoPanX, orthoPanYFront, orthoPanYTop, metrics]);
+  }, [
+    isMultiStage2D,
+    worldFeatureVertices,
+    orthoZoom,
+    orthoPanX,
+    orthoPanYFront,
+    orthoPanYTop,
+    metrics,
+  ]);
 
-  if (!metrics || !projectedData) return null;
+  if (!metrics) return null;
 
   if (isMultiStage2D && multiStageLayout) {
     const padX = 28;
@@ -171,13 +197,13 @@ export function DraftingOverlay2D({
     const cx = metrics.sheetWidth * 0.5;
     const xyY = metrics.xyLineY;
 
-    const mx = (wx: number) => cx + (wx - midX) * scale;
-    const mfy = (wy: number) => xyY - wy * scale;
-    const mty = (wz: number) => xyY + wz * scale;
+    const mx = (wx: number) => cx + (wx - midX - orthoPanX) * scale;
+    const mfy = (wy: number) => xyY - (wy - orthoPanYFront) * scale;
+    const mty = (wz: number) => xyY + (wz - orthoPanYTop) * scale;
 
     return (
       <svg
-        className="pointer-events-none absolute inset-0 w-full h-full z-30"
+        className="pointer-events-none absolute inset-0 w-full h-full z-10"
         width={metrics.sheetWidth}
         height={metrics.sheetHeight}
         viewBox={`0 0 ${metrics.sheetWidth} ${metrics.sheetHeight}`}
@@ -394,6 +420,8 @@ export function DraftingOverlay2D({
       </svg>
     );
   }
+
+  if (!projectedData) return null;
 
   const {
     mapFrontX,

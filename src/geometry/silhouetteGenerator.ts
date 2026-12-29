@@ -9,7 +9,8 @@ import type { ConeAnalyticalMeta } from './parametricSolids';
 export function computeCurvedSilhouetteSegments(
   meta: ConeAnalyticalMeta,
   worldMatrix: THREE.Matrix4,
-  viewDir: THREE.Vector3
+  viewDir: THREE.Vector3,
+  camPos?: THREE.Vector3
 ): Float32Array {
   const D = viewDir.clone().normalize();
 
@@ -18,25 +19,43 @@ export function computeCurvedSilhouetteSegments(
     const center = meta.baseCenterLocal.clone().applyMatrix4(worldMatrix);
     const scaleVec = new THREE.Vector3();
     worldMatrix.decompose(new THREE.Vector3(), new THREE.Quaternion(), scaleVec);
-    const radius = meta.baseRadius * Math.max(scaleVec.x, scaleVec.y, scaleVec.z);
+    const R = meta.baseRadius * Math.max(scaleVec.x, scaleVec.y, scaleVec.z);
 
-    const ref = Math.abs(D.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
-    const u = new THREE.Vector3().crossVectors(ref, D).normalize();
-    const v = new THREE.Vector3().crossVectors(D, u).normalize();
+    let silCenter = center.clone();
+    let silRadius = R;
+    let silAxis = D;
+
+    if (camPos) {
+      const toCenter = center.clone().sub(camPos);
+      const d = toCenter.length();
+      if (d <= R + 1e-4) return new Float32Array(0);
+      const dirCamToCenter = toCenter.divideScalar(d);
+      const ratio = R / d;
+      silRadius = R * Math.sqrt(Math.max(0, 1 - ratio * ratio));
+      silCenter = center.clone().addScaledVector(dirCamToCenter, -(R * R) / d);
+      silAxis = dirCamToCenter;
+    }
+
+    const ref =
+      Math.abs(silAxis.y) < 0.9
+        ? new THREE.Vector3(0, 1, 0)
+        : new THREE.Vector3(1, 0, 0);
+    const u = new THREE.Vector3().crossVectors(ref, silAxis).normalize();
+    const v = new THREE.Vector3().crossVectors(silAxis, u).normalize();
 
     const segs = 64;
     const pts = new Float32Array(segs * 6);
     for (let i = 0; i < segs; i++) {
       const a0 = (i * 2 * Math.PI) / segs;
       const a1 = ((i + 1) * 2 * Math.PI) / segs;
-      const p0 = center
+      const p0 = silCenter
         .clone()
-        .addScaledVector(u, radius * Math.cos(a0))
-        .addScaledVector(v, radius * Math.sin(a0));
-      const p1 = center
+        .addScaledVector(u, silRadius * Math.cos(a0))
+        .addScaledVector(v, silRadius * Math.sin(a0));
+      const p1 = silCenter
         .clone()
-        .addScaledVector(u, radius * Math.cos(a1))
-        .addScaledVector(v, radius * Math.sin(a1));
+        .addScaledVector(u, silRadius * Math.cos(a1))
+        .addScaledVector(v, silRadius * Math.sin(a1));
       pts[i * 6 + 0] = p0.x;
       pts[i * 6 + 1] = p0.y;
       pts[i * 6 + 2] = p0.z;

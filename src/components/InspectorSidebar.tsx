@@ -1041,6 +1041,17 @@ function ParamSlider({
   unit: string;
   onChange: (val: number) => void;
 }) {
+  const [draft, setDraft] = useState<string | null>(null);
+
+  const commitDraft = (raw: string) => {
+    const n = Number(raw);
+    if (Number.isFinite(n)) {
+      const clamped = Math.min(max, Math.max(min, n));
+      onChange(clamped);
+    }
+    setDraft(null);
+  };
+
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-[11.5px]">
@@ -1048,13 +1059,18 @@ function ParamSlider({
         <div className="flex items-center gap-1">
           <input
             type="number"
-            value={value}
+            value={draft ?? value}
             min={min}
             max={max}
             step={step}
-            onChange={(e) => {
-              const n = Number(e.target.value);
-              if (Number.isFinite(n)) onChange(n);
+            onFocus={() => setDraft(String(value))}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={(e) => commitDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                commitDraft((e.target as HTMLInputElement).value);
+                (e.target as HTMLInputElement).blur();
+              }
             }}
             className="w-14 text-right font-mono-num text-[11px] font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 focus:outline-none focus:border-sky-500"
           />
@@ -1067,6 +1083,9 @@ function ParamSlider({
         max={max}
         step={step}
         value={value}
+        onPointerDown={() => useSceneStore.temporal.getState().pause()}
+        onPointerUp={() => useSceneStore.temporal.getState().resume()}
+        onPointerCancel={() => useSceneStore.temporal.getState().resume()}
         onChange={(e) => onChange(Number(e.target.value))}
         className="cad-slider w-full"
       />

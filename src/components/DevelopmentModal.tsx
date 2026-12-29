@@ -1,141 +1,11 @@
-import { useMemo, useState } from 'react';
-import { jsPDF } from 'jspdf';
+import { useMemo, useRef, useState } from 'react';
 import { FileCode2, FileText, Maximize2, X } from 'lucide-react';
+import { computeSurfaceDevelopment } from '../geometry/surfaceDevelopment';
 import {
-  computeSurfaceDevelopment,
-  type SurfaceDevelopment2D,
-} from '../geometry/surfaceDevelopment';
+  buildDevelopmentSVGString,
+  downloadDevelopmentPDF,
+} from '../projection/exportDrafting';
 import { useSceneStore } from '../store/useSceneStore';
-
-function buildDevelopmentSVGString(
-  dev: SurfaceDevelopment2D,
-  showFoldLines: boolean
-): string {
-  const pad = 18;
-  const minX = (Number.isFinite(dev.bounds.minX) ? dev.bounds.minX : -50) - pad;
-  const maxX = (Number.isFinite(dev.bounds.maxX) ? dev.bounds.maxX : 50) + pad;
-  const minY = (Number.isFinite(dev.bounds.minY) ? dev.bounds.minY : -50) - pad;
-  const maxY = (Number.isFinite(dev.bounds.maxY) ? dev.bounds.maxY : 50) + pad;
-  const w = Math.max(20, maxX - minX);
-  const h = Math.max(20, maxY - minY);
-
-  // Flip Y so +Y goes up in SVG
-  const sy = (y: number) => maxY + minY - y;
-
-  const perimLines = dev.outerPerimeter
-    .map(
-      (s) =>
-        `<line x1="${s.x1.toFixed(2)}" y1="${sy(s.y1).toFixed(2)}" x2="${s.x2.toFixed(2)}" y2="${sy(s.y2).toFixed(2)}" stroke="#0f172a" stroke-width="0.7" stroke-linecap="round" />`
-    )
-    .join('\n');
-
-  const foldEls = showFoldLines
-    ? dev.foldLines
-        .map(
-          (s) =>
-            `<line x1="${s.x1.toFixed(2)}" y1="${sy(s.y1).toFixed(2)}" x2="${s.x2.toFixed(2)}" y2="${sy(s.y2).toFixed(2)}" stroke="#64748b" stroke-width="0.4" stroke-dasharray="2.5 1.5" />`
-        )
-        .join('\n')
-    : '';
-
-  const cutEls = dev.cutCurve
-    .map(
-      (s) =>
-        `<line x1="${s.x1.toFixed(2)}" y1="${sy(s.y1).toFixed(2)}" x2="${s.x2.toFixed(2)}" y2="${sy(s.y2).toFixed(2)}" stroke="#dc2626" stroke-width="0.9" stroke-linecap="round" />`
-    )
-    .join('\n');
-
-  const labelEls = dev.labels
-    .map(
-      (l) =>
-        `<text x="${l.x.toFixed(2)}" y="${sy(l.y).toFixed(2)}" font-family="sans-serif" font-size="3.6" font-weight="600" fill="#0f172a" text-anchor="middle" dominant-baseline="middle">${l.text}</text>`
-    )
-    .join('\n');
-
-  const annEls = dev.annotations
-    .map(
-      (a) =>
-        `<text x="${a.x.toFixed(2)}" y="${sy(a.y).toFixed(2)}" font-family="sans-serif" font-size="3.4" fill="#475569" text-anchor="middle">${a.text}</text>`
-    )
-    .join('\n');
-
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX.toFixed(2)} ${minY.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)}" width="${w.toFixed(1)}mm" height="${h.toFixed(1)}mm">
-  <rect x="${minX.toFixed(2)}" y="${minY.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="#ffffff" />
-  ${foldEls}
-  ${perimLines}
-  ${cutEls}
-  ${labelEls}
-  ${annEls}
-</svg>`;
-}
-
-function downloadDevelopmentPDF(
-  dev: SurfaceDevelopment2D,
-  showFoldLines: boolean
-) {
-  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-  const pageW = 297;
-  const pageH = 210;
-  const margin = 16;
-
-  doc.setFontSize(12);
-  doc.setTextColor(15, 23, 42);
-  doc.text(`Development of Surfaces — ${dev.solidLabel}`, margin, 14);
-
-  const minX = Number.isFinite(dev.bounds.minX) ? dev.bounds.minX : -50;
-  const maxX = Number.isFinite(dev.bounds.maxX) ? dev.bounds.maxX : 50;
-  const minY = Number.isFinite(dev.bounds.minY) ? dev.bounds.minY : -50;
-  const maxY = Number.isFinite(dev.bounds.maxY) ? dev.bounds.maxY : 50;
-
-  const spanX = Math.max(20, maxX - minX);
-  const spanY = Math.max(20, maxY - minY);
-  const availW = pageW - margin * 2;
-  const availH = pageH - margin * 2 - 16;
-  const scale = Math.min(availW / spanX, availH / spanY, 1.5);
-
-  const offsetX = pageW * 0.5 - ((minX + maxX) * 0.5) * scale;
-  const offsetY = pageH * 0.5 + 4 + ((minY + maxY) * 0.5) * scale;
-
-  const px = (x: number) => offsetX + x * scale;
-  const py = (y: number) => offsetY - y * scale;
-
-  if (showFoldLines) {
-    doc.setDrawColor(100, 116, 139);
-    doc.setLineWidth(0.25);
-    doc.setLineDashPattern([2, 1.5], 0);
-    for (const s of dev.foldLines) {
-      doc.line(px(s.x1), py(s.y1), px(s.x2), py(s.y2));
-    }
-    doc.setLineDashPattern([], 0);
-  }
-
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.5);
-  for (const s of dev.outerPerimeter) {
-    doc.line(px(s.x1), py(s.y1), px(s.x2), py(s.y2));
-  }
-
-  doc.setDrawColor(220, 38, 38);
-  doc.setLineWidth(0.7);
-  for (const s of dev.cutCurve) {
-    doc.line(px(s.x1), py(s.y1), px(s.x2), py(s.y2));
-  }
-
-  doc.setFontSize(8);
-  doc.setTextColor(15, 23, 42);
-  for (const l of dev.labels) {
-    doc.text(l.text, px(l.x), py(l.y), { align: 'center' });
-  }
-
-  doc.setFontSize(8.5);
-  doc.setTextColor(71, 85, 105);
-  for (const a of dev.annotations) {
-    doc.text(a.text, px(a.x), py(a.y), { align: 'center' });
-  }
-
-  doc.save(`development_${dev.solidLabel.toLowerCase().replace(/\s+/g, '_')}.pdf`);
-}
 
 export function DevelopmentModal({
   isOpen,
@@ -155,6 +25,7 @@ export function DevelopmentModal({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState<{ x: number; y: number } | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
 
   const activeSolid = useMemo(() => {
     const id = targetSolidId ?? selectedSolidId;
@@ -308,11 +179,18 @@ export function DevelopmentModal({
             const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
             setZoom((z) => Math.min(6, Math.max(0.3, z * factor)));
           }}
-          onPointerDown={(e) => setDragging({ x: e.clientX, y: e.clientY })}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setDragging({ x: e.clientX, y: e.clientY });
+          }}
           onPointerMove={(e) => {
             if (!dragging) return;
-            const dx = ((e.clientX - dragging.x) * vbW) / 800;
-            const dy = ((e.clientY - dragging.y) * vbH) / 500;
+            const rect = svgRef.current?.getBoundingClientRect();
+            const wPx = rect && rect.width > 0 ? rect.width : 800;
+            const hPx = rect && rect.height > 0 ? rect.height : 500;
+            const scale = Math.max(vbW / wPx, vbH / hPx);
+            const dx = (e.clientX - dragging.x) * scale;
+            const dy = (e.clientY - dragging.y) * scale;
             setPan((p) => ({ x: p.x + dx, y: p.y - dy }));
             setDragging({ x: e.clientX, y: e.clientY });
           }}
@@ -321,6 +199,7 @@ export function DevelopmentModal({
         >
           {dev ? (
             <svg
+              ref={svgRef}
               viewBox={`${cx - vbW * 0.5} ${cy - vbH * 0.5} ${vbW} ${vbH}`}
               className="w-full h-full select-none"
             >

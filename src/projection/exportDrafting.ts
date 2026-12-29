@@ -1,13 +1,13 @@
 import { jsPDF } from 'jspdf';
-import { buildSolidAsset, disposeSolidAsset } from '../geometry/parametricSolids';
 import type {
   DraftingSettings,
   SectionPlaneState,
   SolidEntity,
   StepperState,
 } from '../types/scene';
-import { buildSolidWorldMatrix, computeExactDualHLR } from './hlrProjection';
+import { computeExactDualHLR, type WorldFeatureVertex } from './hlrProjection';
 import { computeMultiStageLayout } from './multiStageLayout';
+import type { SurfaceDevelopment2D } from '../geometry/surfaceDevelopment';
 
 interface ProjectedLabel {
   text: string;
@@ -15,7 +15,7 @@ interface ProjectedLabel {
   y: number;
 }
 
-function collectProjectedLabels(solids: SolidEntity[]): {
+function labelsFromHLR(featureVertices: WorldFeatureVertex[]): {
   frontLabels: ProjectedLabel[];
   topLabels: ProjectedLabel[];
   projectors: Array<{ x: number; yFront: number; yTop: number }>;
@@ -24,17 +24,11 @@ function collectProjectedLabels(solids: SolidEntity[]): {
   const topLabels: ProjectedLabel[] = [];
   const projectors: Array<{ x: number; yFront: number; yTop: number }> = [];
 
-  for (const solid of solids) {
-    if (!solid.visible) continue;
-    const asset = buildSolidAsset(solid);
-    const mat = buildSolidWorldMatrix(solid);
-    for (const fv of asset.featureVertices) {
-      const wp = fv.localPos.clone().applyMatrix4(mat);
-      frontLabels.push({ text: `${fv.baseLabel}'`, x: wp.x, y: wp.y });
-      topLabels.push({ text: fv.baseLabel, x: wp.x, y: wp.z });
-      projectors.push({ x: wp.x, yFront: wp.y, yTop: wp.z });
-    }
-    disposeSolidAsset(asset);
+  for (const fv of featureVertices) {
+    const wp = fv.worldPos;
+    frontLabels.push({ text: `${fv.baseLabel}'`, x: wp.x, y: wp.y });
+    topLabels.push({ text: fv.baseLabel, x: wp.x, y: wp.z });
+    projectors.push({ x: wp.x, yFront: wp.y, yTop: wp.z });
   }
 
   return { frontLabels, topLabels, projectors };
@@ -154,7 +148,7 @@ export function buildDraftingSVGString(
   }
 
   const hlr = computeExactDualHLR(solids, sectionPlane);
-  const { frontLabels, topLabels, projectors } = collectProjectedLabels(solids);
+  const { frontLabels, topLabels, projectors } = labelsFromHLR(hlr.featureVertices);
 
   const minX = Math.min(hlr.front.bounds.minX, hlr.top.bounds.minX, -70) - 25;
   const maxX = Math.max(hlr.front.bounds.maxX, hlr.top.bounds.maxX, 70) + 25;
@@ -426,7 +420,7 @@ export function downloadDraftingPDF(
   }
 
   const hlr = computeExactDualHLR(solids, sectionPlane);
-  const { frontLabels, topLabels, projectors } = collectProjectedLabels(solids);
+  const { frontLabels, topLabels, projectors } = labelsFromHLR(hlr.featureVertices);
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -444,10 +438,7 @@ export function downloadDraftingPDF(
   doc.setLineWidth(0.5);
   doc.rect(margin, margin, pageW - margin * 2, pageH - margin * 2);
 
-  // Center XY line at Y = 148 mm
   const centerX = pageW / 2;
-  const xyY = 148;
-
   const spanX = Math.max(
     hlr.front.bounds.maxX - hlr.front.bounds.minX,
     hlr.top.bounds.maxX - hlr.top.bounds.minX,
@@ -455,13 +446,17 @@ export function downloadDraftingPDF(
   );
   const midWorldX = (Math.min(hlr.front.bounds.minX, hlr.top.bounds.minX) +
     Math.max(hlr.front.bounds.maxX, hlr.top.bounds.maxX)) * 0.5;
-  const maxY = Math.max(hlr.front.bounds.maxY, 80);
-  const maxZ = Math.max(hlr.top.bounds.maxY, 80);
+  const maxY = Math.max(hlr.front.bounds.maxY, Math.abs(hlr.front.bounds.minY), 80);
+  const maxZ = Math.max(hlr.top.bounds.maxY, Math.abs(hlr.top.bounds.minY), 80);
+  const availH = pageH - margin * 2 - 42; // leave room for title block & margins
   const scale = Math.min(
     1,
     160 / Math.max(spanX, 1),
-    105 / Math.max(maxY, 1),
-    105 / Math.max(maxZ, 1)
+    availH / Math.max(maxY + maxZ, 1)
+  );
+  const xyY = Math.max(
+    margin + 18 + maxY * scale,
+    Math.min(pageH - margin - 26 - maxZ * scale, margin + 16 + (availH * maxY) / Math.max(maxY + maxZ, 1))
   );
 
   const toPdfX = (wx: number) => centerX + (wx - midWorldX) * scale;
@@ -559,4 +554,144 @@ export function downloadDraftingPDF(
   );
 
   doc.save('orthosight-first-angle-projection.pdf');
+}
+
+function escapeXml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export function buildDevelopmentSVGString(
+  dev: SurfaceDevelopment2D,
+  showFoldLines: boolean
+): string {
+  const pad = 18;
+  const minX = (Number.isFinite(dev.bounds.minX) ? dev.bounds.minX : -50) - pad;
+  const maxX = (Number.isFinite(dev.bounds.maxX) ? dev.bounds.maxX : 50) + pad;
+  const minY = (Number.isFinite(dev.bounds.minY) ? dev.bounds.minY : -50) - pad;
+  const maxY = (Number.isFinite(dev.bounds.maxY) ? dev.bounds.maxY : 50) + pad;
+  const w = Math.max(20, maxX - minX);
+  const h = Math.max(20, maxY - minY);
+
+  // Flip Y so +Y goes up in SVG
+  const sy = (y: number) => maxY + minY - y;
+
+  const perimLines = dev.outerPerimeter
+    .map(
+      (s) =>
+        `<line x1="${s.x1.toFixed(2)}" y1="${sy(s.y1).toFixed(2)}" x2="${s.x2.toFixed(2)}" y2="${sy(s.y2).toFixed(2)}" stroke="#0f172a" stroke-width="0.7" stroke-linecap="round" />`
+    )
+    .join('\n');
+
+  const foldEls = showFoldLines
+    ? dev.foldLines
+        .map(
+          (s) =>
+            `<line x1="${s.x1.toFixed(2)}" y1="${sy(s.y1).toFixed(2)}" x2="${s.x2.toFixed(2)}" y2="${sy(s.y2).toFixed(2)}" stroke="#64748b" stroke-width="0.4" stroke-dasharray="2.5 1.5" />`
+        )
+        .join('\n')
+    : '';
+
+  const cutEls = dev.cutCurve
+    .map(
+      (s) =>
+        `<line x1="${s.x1.toFixed(2)}" y1="${sy(s.y1).toFixed(2)}" x2="${s.x2.toFixed(2)}" y2="${sy(s.y2).toFixed(2)}" stroke="#dc2626" stroke-width="0.9" stroke-linecap="round" />`
+    )
+    .join('\n');
+
+  const labelEls = dev.labels
+    .map(
+      (l) =>
+        `<text x="${l.x.toFixed(2)}" y="${sy(l.y).toFixed(2)}" font-family="sans-serif" font-size="3.6" font-weight="600" fill="#0f172a" text-anchor="middle" dominant-baseline="middle">${escapeXml(l.text)}</text>`
+    )
+    .join('\n');
+
+  const annEls = dev.annotations
+    .map(
+      (a) =>
+        `<text x="${a.x.toFixed(2)}" y="${sy(a.y).toFixed(2)}" font-family="sans-serif" font-size="3.4" fill="#475569" text-anchor="middle">${escapeXml(a.text)}</text>`
+    )
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!-- ${escapeXml(dev.solidLabel)} -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX.toFixed(2)} ${minY.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)}" width="${w.toFixed(1)}mm" height="${h.toFixed(1)}mm">
+  <rect x="${minX.toFixed(2)}" y="${minY.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="#ffffff" />
+  ${foldEls}
+  ${perimLines}
+  ${cutEls}
+  ${labelEls}
+  ${annEls}
+</svg>`;
+}
+
+export function downloadDevelopmentPDF(
+  dev: SurfaceDevelopment2D,
+  showFoldLines: boolean
+) {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageW = 297;
+  const pageH = 210;
+  const margin = 16;
+
+  doc.setFontSize(12);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Development of Surfaces — ${dev.solidLabel}`, margin, 14);
+
+  const minX = Number.isFinite(dev.bounds.minX) ? dev.bounds.minX : -50;
+  const maxX = Number.isFinite(dev.bounds.maxX) ? dev.bounds.maxX : 50;
+  const minY = Number.isFinite(dev.bounds.minY) ? dev.bounds.minY : -50;
+  const maxY = Number.isFinite(dev.bounds.maxY) ? dev.bounds.maxY : 50;
+
+  const spanX = Math.max(20, maxX - minX);
+  const spanY = Math.max(20, maxY - minY);
+  const availW = pageW - margin * 2;
+  const availH = pageH - margin * 2 - 16;
+  const scale = Math.min(availW / spanX, availH / spanY, 1.5);
+
+  const offsetX = pageW * 0.5 - ((minX + maxX) * 0.5) * scale;
+  const offsetY = pageH * 0.5 + 4 + ((minY + maxY) * 0.5) * scale;
+
+  const px = (x: number) => offsetX + x * scale;
+  const py = (y: number) => offsetY - y * scale;
+
+  if (showFoldLines) {
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.25);
+    doc.setLineDashPattern([2, 1.5], 0);
+    for (const s of dev.foldLines) {
+      doc.line(px(s.x1), py(s.y1), px(s.x2), py(s.y2));
+    }
+    doc.setLineDashPattern([], 0);
+  }
+
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.5);
+  for (const s of dev.outerPerimeter) {
+    doc.line(px(s.x1), py(s.y1), px(s.x2), py(s.y2));
+  }
+
+  doc.setDrawColor(220, 38, 38);
+  doc.setLineWidth(0.7);
+  for (const s of dev.cutCurve) {
+    doc.line(px(s.x1), py(s.y1), px(s.x2), py(s.y2));
+  }
+
+  doc.setFontSize(8);
+  doc.setTextColor(15, 23, 42);
+  for (const l of dev.labels) {
+    doc.text(l.text, px(l.x), py(l.y), { align: 'center' });
+  }
+
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  for (const a of dev.annotations) {
+    doc.text(a.text, px(a.x), py(a.y), { align: 'center' });
+  }
+
+  doc.save(`development_${dev.solidLabel.toLowerCase().replace(/\s+/g, '_')}.pdf`);
 }

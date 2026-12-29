@@ -7,7 +7,7 @@ export type SolidKind =
   | 'cone_frustum'
   | 'sphere';
 
-export type PivotMode = 'base_center' | 'centroid' | 'base_edge';
+export type PivotMode = 'base_center' | 'centroid' | 'base_edge' | 'base_corner';
 
 export interface SolidParams {
   sides?: number;       // 3, 4 = square, 5 = pentagonal, 6 = hexagonal, 8 = octagonal
@@ -44,10 +44,11 @@ export interface PseudoViewerState {
 
 export interface SectionPlaneState {
   enabled: boolean;
-  axis: 'horizontal' | 'vertical_vp' | 'inclined';
+  axis: 'horizontal' | 'vertical_vp' | 'inclined' | 'inclined_vp';
   positionMm: number;  // Offset along active axis (or height above HP for inclined)
   tiltDeg: number;     // Inclination angle in degrees (for inclined mode)
   flip: boolean;       // Flip which half is kept
+  originWorld?: [number, number, number];
 }
 
 export type PerspViewMode = 'shaded' | 'shaded_hidden' | 'drafting_2d';
@@ -86,6 +87,7 @@ export interface ProjectionStage {
   caption: string;
   solidId: string;
   transform: SolidEntity['transform'];
+  solidsSnapshot?: SolidEntity[];
   sectionPlane?: SectionPlaneState;
 }
 
@@ -112,3 +114,23 @@ export interface PresetTemplate {
   subtitle: string;
   scene: SceneSnapshot;
 }
+
+export type WorkspaceMode = '3d' | '2d';
+
+export interface StepsPanelState {
+  isOpen: boolean;
+  mode: 'docked_right' | 'floating';
+  dockWidthPx: number;
+  floatingPos: { x: number; y: number };
+  floatingSize: { w: number; h: number };
+  activeStepIndex: number;   // 1..steps.length (0 = show all / final)
+  showAllSteps: boolean;
+  isPlaying: boolean;
+}
+
+export interface AiSolveMeta {
+  model?: string;
+  archetype?: string;
+  problemSummary?: string;
+}
+

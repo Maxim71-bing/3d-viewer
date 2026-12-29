@@ -19,10 +19,38 @@ export interface HLRViewResult {
   bounds: { minX: number; maxX: number; minY: number; maxY: number };
 }
 
+export interface WorldFeatureVertex {
+  id: string;
+  baseLabel: string;
+  worldPos: THREE.Vector3;
+}
+
 export interface DualHLRResult {
   front: HLRViewResult;
   top: HLRViewResult;
+  featureVertices: WorldFeatureVertex[];
   computeMs: number;
+}
+
+export interface PerspectiveHLRResult {
+  segments: VectorSegment2D[];
+  hatchSegments: Array<{ x1: number; y1: number; x2: number; y2: number }>;
+  labels: Array<{ key: string; text: string; x: number; y: number }>;
+  computeMs: number;
+}
+
+export interface PreparedHLRScene {
+  bvh: MeshBVH | null;
+  mergedGeo: THREE.BufferGeometry | null;
+  sharedEdges3D: Array<[THREE.Vector3, THREE.Vector3]>;
+  frontExtraEdges3D: Array<[THREE.Vector3, THREE.Vector3]>;
+  topExtraEdges3D: Array<[THREE.Vector3, THREE.Vector3]>;
+  perspExtraEdges3D: Array<[THREE.Vector3, THREE.Vector3]>;
+  hatch3D: Array<[THREE.Vector3, THREE.Vector3]>;
+  featureVertices: WorldFeatureVertex[];
+  bounds: THREE.Box3;
+  sceneRadius: number;
+  rayDist: number;
 }
 
 export function buildSolidWorldMatrix(solid: SolidEntity): THREE.Matrix4 {
@@ -42,13 +70,16 @@ function clipTriangleByPlane(
   v1: THREE.Vector3,
   v2: THREE.Vector3,
   origin: THREE.Vector3,
-  normal: THREE.Vector3
+  normal: THREE.Vector3,
+  tmpSub: THREE.Vector3
 ): THREE.Vector3[][] {
-  // Keep side where dot(p - origin, normal) <= 0
   const pts = [v0, v1, v2];
-  const dists = pts.map((p) => p.clone().sub(origin).dot(normal));
-  const inside = dists.map((d) => d <= 1e-4);
-  const countIn = inside.filter(Boolean).length;
+  const d0 = tmpSub.copy(v0).sub(origin).dot(normal);
+  const d1 = tmpSub.copy(v1).sub(origin).dot(normal);
+  const d2 = tmpSub.copy(v2).sub(origin).dot(normal);
+  const dists = [d0, d1, d2];
+  const inside = [d0 <= 1e-4, d1 <= 1e-4, d2 <= 1e-4];
+  const countIn = (inside[0] ? 1 : 0) + (inside[1] ? 1 : 0) + (inside[2] ? 1 : 0);
 
   if (countIn === 0) return [];
   if (countIn === 3) return [[v0, v1, v2]];
@@ -56,17 +87,10 @@ function clipTriangleByPlane(
   const outPoly: THREE.Vector3[] = [];
   for (let i = 0; i < 3; i++) {
     const j = (i + 1) % 3;
-    const pA = pts[i];
-    const pB = pts[j];
-    const dA = dists[i];
-    const dB = dists[j];
-    const inA = inside[i];
-    const inB = inside[j];
-
-    if (inA) outPoly.push(pA);
-    if (inA !== inB) {
-      const t = dA / (dA - dB);
-      outPoly.push(new THREE.Vector3().lerpVectors(pA, pB, t));
+    if (inside[i]) outPoly.push(pts[i]);
+    if (inside[i] !== inside[j]) {
+      const t = dists[i] / (dists[i] - dists[j]);
+      outPoly.push(new THREE.Vector3().lerpVectors(pts[i], pts[j], t));
     }
   }
 
@@ -95,27 +119,304 @@ export function clipSegmentByPlane(
   return da <= 1e-4 ? [a, hit] : [hit, b];
 }
 
-function projectToView2D(p: THREE.Vector3, view: 'front' | 'top'): [number, number] {
-  if (view === 'front') {
-    // Front view (VP): +X right, +Y up
-    return [p.x, p.y];
+export function prepareHLRScene(
+  solids: SolidEntity[],
+  sectionState: SectionPlaneState,
+  perspectiveCam?: THREE.PerspectiveCamera | THREE.OrthographicCamera
+): PreparedHLRScene {
+  const sec = resolveSectionPlane(sectionState);
+
+  const mergedTriPositions: number[] = [];
+  const worldGeomsForSlice: THREE.BufferGeometry[] = [];
+  const sharedEdges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
+  const frontExtraEdges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
+  const topExtraEdges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
+  const perspExtraEdges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
+  const featureVertices: WorldFeatureVertex[] = [];
+  const bounds = new THREE.Box3();
+
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const tmpSub = new THREE.Vector3();
+
+  let camPos: THREE.Vector3 | undefined;
+  let isOrtho = true;
+  const orthoViewDir = new THREE.Vector3();
+  if (perspectiveCam) {
+    perspectiveCam.updateMatrixWorld();
+    camPos = perspectiveCam.position.clone();
+    isOrtho = (perspectiveCam as THREE.OrthographicCamera).isOrthographicCamera === true;
+    perspectiveCam.getWorldDirection(orthoViewDir);
   }
-  // Top view (HP): +X right, +Z downward (returned as positive Z so callers map cleanly)
-  return [p.x, p.z];
+
+  for (const solid of solids) {
+    if (!solid.visible) continue;
+    const asset = buildSolidAsset(solid);
+    const worldMat = buildSolidWorldMatrix(solid);
+
+    const worldGeo = asset.geometry.clone();
+    worldGeo.applyMatrix4(worldMat);
+    worldGeo.computeBoundingBox();
+    if (worldGeo.boundingBox) bounds.union(worldGeo.boundingBox);
+    worldGeomsForSlice.push(worldGeo);
+
+    const pos = worldGeo.getAttribute('position');
+    if (pos) {
+      for (let i = 0; i + 2 < pos.count; i += 3) {
+        vA.fromBufferAttribute(pos, i);
+        vB.fromBufferAttribute(pos, i + 1);
+        vC.fromBufferAttribute(pos, i + 2);
+        if (sec.enabled) {
+          const clipped = clipTriangleByPlane(vA, vB, vC, sec.origin, sec.normal, tmpSub);
+          for (const tri of clipped) {
+            mergedTriPositions.push(
+              tri[0].x, tri[0].y, tri[0].z,
+              tri[1].x, tri[1].y, tri[1].z,
+              tri[2].x, tri[2].y, tri[2].z
+            );
+          }
+        } else {
+          mergedTriPositions.push(
+            vA.x, vA.y, vA.z,
+            vB.x, vB.y, vB.z,
+            vC.x, vC.y, vC.z
+          );
+        }
+      }
+    }
+
+    const edgePos = asset.edgesGeometry.getAttribute('position');
+    if (edgePos) {
+      for (let i = 0; i + 1 < edgePos.count; i += 2) {
+        const p0 = new THREE.Vector3().fromBufferAttribute(edgePos, i).applyMatrix4(worldMat);
+        const p1 = new THREE.Vector3().fromBufferAttribute(edgePos, i + 1).applyMatrix4(worldMat);
+        if (sec.enabled) {
+          const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
+          if (clipped) sharedEdges3D.push(clipped);
+        } else {
+          sharedEdges3D.push([p0, p1]);
+        }
+      }
+    }
+
+    if (asset.meta.isConeLike || asset.meta.isSphere) {
+      if (perspectiveCam && camPos) {
+        const solidCenter = asset.meta.baseCenterLocal
+          .clone()
+          .lerp(asset.meta.topCenterLocal, 0.5)
+          .applyMatrix4(worldMat);
+        const pViewDir = isOrtho ? orthoViewDir : solidCenter.sub(camPos).normalize();
+        const pSil = computeCurvedSilhouetteSegments(
+          asset.meta,
+          worldMat,
+          pViewDir,
+          isOrtho ? undefined : camPos
+        );
+        for (let i = 0; i + 5 < pSil.length; i += 6) {
+          const p0 = new THREE.Vector3(pSil[i], pSil[i + 1], pSil[i + 2]);
+          const p1 = new THREE.Vector3(pSil[i + 3], pSil[i + 4], pSil[i + 5]);
+          if (sec.enabled) {
+            const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
+            if (clipped) perspExtraEdges3D.push(clipped);
+          } else {
+            perspExtraEdges3D.push([p0, p1]);
+          }
+        }
+      } else {
+        const fSil = computeCurvedSilhouetteSegments(
+          asset.meta,
+          worldMat,
+          new THREE.Vector3(0, 0, -1)
+        );
+        for (let i = 0; i + 5 < fSil.length; i += 6) {
+          const p0 = new THREE.Vector3(fSil[i], fSil[i + 1], fSil[i + 2]);
+          const p1 = new THREE.Vector3(fSil[i + 3], fSil[i + 4], fSil[i + 5]);
+          if (sec.enabled) {
+            const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
+            if (clipped) frontExtraEdges3D.push(clipped);
+          } else {
+            frontExtraEdges3D.push([p0, p1]);
+          }
+        }
+
+        const tSil = computeCurvedSilhouetteSegments(
+          asset.meta,
+          worldMat,
+          new THREE.Vector3(0, -1, 0)
+        );
+        for (let i = 0; i + 5 < tSil.length; i += 6) {
+          const p0 = new THREE.Vector3(tSil[i], tSil[i + 1], tSil[i + 2]);
+          const p1 = new THREE.Vector3(tSil[i + 3], tSil[i + 4], tSil[i + 5]);
+          if (sec.enabled) {
+            const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
+            if (clipped) topExtraEdges3D.push(clipped);
+          } else {
+            topExtraEdges3D.push([p0, p1]);
+          }
+        }
+      }
+    }
+
+    for (const fv of asset.featureVertices) {
+      featureVertices.push({
+        id: fv.id,
+        baseLabel: fv.baseLabel,
+        worldPos: fv.localPos.clone().applyMatrix4(worldMat),
+      });
+    }
+
+    disposeSolidAsset(asset);
+  }
+
+  const hatch3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
+  if (sec.enabled && worldGeomsForSlice.length > 0) {
+    const slice = computeSectionSlice(worldGeomsForSlice, sec.origin, sec.normal);
+    const bPos = slice.boundaryLinesGeometry.getAttribute('position');
+    if (bPos) {
+      for (let i = 0; i + 1 < bPos.count; i += 2) {
+        sharedEdges3D.push([
+          new THREE.Vector3().fromBufferAttribute(bPos, i),
+          new THREE.Vector3().fromBufferAttribute(bPos, i + 1),
+        ]);
+      }
+    }
+    const hPos = slice.hatchLinesGeometry.getAttribute('position');
+    if (hPos) {
+      for (let i = 0; i + 1 < hPos.count; i += 2) {
+        hatch3D.push([
+          new THREE.Vector3().fromBufferAttribute(hPos, i),
+          new THREE.Vector3().fromBufferAttribute(hPos, i + 1),
+        ]);
+      }
+    }
+    const cPos = slice.capMeshGeometry.getAttribute('position');
+    if (cPos) {
+      for (let i = 0; i + 2 < cPos.count; i += 3) {
+        mergedTriPositions.push(
+          cPos.getX(i), cPos.getY(i), cPos.getZ(i),
+          cPos.getX(i + 1), cPos.getY(i + 1), cPos.getZ(i + 1),
+          cPos.getX(i + 2), cPos.getY(i + 2), cPos.getZ(i + 2)
+        );
+      }
+    }
+    slice.boundaryLinesGeometry.dispose();
+    slice.hatchLinesGeometry.dispose();
+    slice.capMeshGeometry.dispose();
+  }
+
+  for (const g of worldGeomsForSlice) g.dispose();
+
+  let bvh: MeshBVH | null = null;
+  let mergedGeo: THREE.BufferGeometry | null = null;
+  let sceneRadius = 100;
+  let rayDist = 500;
+
+  if (mergedTriPositions.length >= 9) {
+    mergedGeo = new THREE.BufferGeometry();
+    mergedGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(mergedTriPositions, 3)
+    );
+    mergedGeo.computeBoundingSphere();
+    sceneRadius = mergedGeo.boundingSphere?.radius ?? 100;
+    rayDist = Math.max(
+      500,
+      sceneRadius * 4 + (mergedGeo.boundingSphere?.center.length() ?? 0)
+    );
+    bvh = new MeshBVH(mergedGeo);
+  }
+
+  return {
+    bvh,
+    mergedGeo,
+    sharedEdges3D,
+    frontExtraEdges3D,
+    topExtraEdges3D,
+    perspExtraEdges3D,
+    hatch3D,
+    featureVertices,
+    bounds,
+    sceneRadius,
+    rayDist,
+  };
+}
+
+function splitEdgeByVisibility(
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  isPointHidden: (p: THREE.Vector3) => boolean,
+  projectFn: (p: THREE.Vector3) => [number, number, boolean],
+  minSegLen: number,
+  ptTmp: THREE.Vector3,
+  p0Tmp: THREE.Vector3,
+  p1Tmp: THREE.Vector3,
+  outSegments: VectorSegment2D[],
+  onPoint2D?: (x: number, y: number) => void
+) {
+  const len = a.distanceTo(b);
+  if (len < 1e-4) return;
+
+  const steps = Math.max(8, Math.min(64, Math.ceil(len / 2.2)));
+  const visSamples: boolean[] = [];
+  for (let i = 0; i <= steps; i++) {
+    ptTmp.lerpVectors(a, b, i / steps);
+    visSamples.push(!isPointHidden(ptTmp));
+  }
+
+  const splitTs: Array<{ t: number; visible: boolean }> = [
+    { t: 0, visible: visSamples[0] },
+  ];
+  for (let i = 0; i < steps; i++) {
+    if (visSamples[i] !== visSamples[i + 1]) {
+      let lo = i / steps;
+      let hi = (i + 1) / steps;
+      const leftVis = visSamples[i];
+      for (let iter = 0; iter < 8; iter++) {
+        const mid = (lo + hi) * 0.5;
+        ptTmp.lerpVectors(a, b, mid);
+        const midVis = !isPointHidden(ptTmp);
+        if (midVis === leftVis) lo = mid;
+        else hi = mid;
+      }
+      splitTs.push({ t: (lo + hi) * 0.5, visible: visSamples[i + 1] });
+    }
+  }
+
+  for (let k = 0; k < splitTs.length; k++) {
+    const t0 = splitTs[k].t;
+    const t1 = k + 1 < splitTs.length ? splitTs[k + 1].t : 1.0;
+    if (t1 - t0 < 1e-4) continue;
+    p0Tmp.lerpVectors(a, b, t0);
+    p1Tmp.lerpVectors(a, b, t1);
+    const [x1, y1, vis1] = projectFn(p0Tmp);
+    const [x2, y2, vis2] = projectFn(p1Tmp);
+    if (!vis1 && !vis2) continue;
+    if (Math.hypot(x2 - x1, y2 - y1) < minSegLen) continue;
+    onPoint2D?.(x1, y1);
+    onPoint2D?.(x2, y2);
+    outSegments.push({ x1, y1, x2, y2, hidden: !splitTs[k].visible });
+  }
+}
+
+function projectToView2D(p: THREE.Vector3, view: 'front' | 'top'): [number, number, boolean] {
+  return view === 'front' ? [p.x, p.y, true] : [p.x, p.z, true];
 }
 
 function runSingleViewHLR(
   bvh: MeshBVH | null,
+  rayDist: number,
   edges3D: Array<[THREE.Vector3, THREE.Vector3]>,
   hatch3D: Array<[THREE.Vector3, THREE.Vector3]>,
   view: 'front' | 'top'
 ): HLRViewResult {
   const viewDir =
     view === 'front' ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, -1, 0);
-  const rayDist = 500;
   const ray = new THREE.Ray();
   const originTmp = new THREE.Vector3();
   const ptTmp = new THREE.Vector3();
+  const p0Tmp = new THREE.Vector3();
+  const p1Tmp = new THREE.Vector3();
 
   const isPointHidden = (p: THREE.Vector3): boolean => {
     if (!bvh) return false;
@@ -140,57 +441,24 @@ function runSingleViewHLR(
     if (y > maxY) maxY = y;
   };
 
-  for (const [a, b] of edges3D) {
-    const len = a.distanceTo(b);
-    if (len < 1e-4) continue;
+  const projectFn = (p: THREE.Vector3) => projectToView2D(p, view);
 
-    // If edge collapses to a point in this ortho projection, skip zero-length 2D stub
+  for (const [a, b] of edges3D) {
     const [ax2, ay2] = projectToView2D(a, view);
     const [bx2, by2] = projectToView2D(b, view);
     if (Math.hypot(bx2 - ax2, by2 - ay2) < 0.08) continue;
-
-    const steps = Math.max(8, Math.min(64, Math.ceil(len / 2.2)));
-    const visSamples: boolean[] = [];
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      ptTmp.lerpVectors(a, b, t);
-      visSamples.push(!isPointHidden(ptTmp));
-    }
-
-    // Extract transitions with binary refinement
-    const splitTs: Array<{ t: number; visible: boolean }> = [
-      { t: 0, visible: visSamples[0] },
-    ];
-    for (let i = 0; i < steps; i++) {
-      if (visSamples[i] !== visSamples[i + 1]) {
-        let lo = i / steps;
-        let hi = (i + 1) / steps;
-        const leftVis = visSamples[i];
-        for (let iter = 0; iter < 8; iter++) {
-          const mid = (lo + hi) * 0.5;
-          ptTmp.lerpVectors(a, b, mid);
-          const midVis = !isPointHidden(ptTmp);
-          if (midVis === leftVis) lo = mid;
-          else hi = mid;
-        }
-        const tCross = (lo + hi) * 0.5;
-        splitTs.push({ t: tCross, visible: visSamples[i + 1] });
-      }
-    }
-
-    for (let k = 0; k < splitTs.length; k++) {
-      const t0 = splitTs[k].t;
-      const t1 = k + 1 < splitTs.length ? splitTs[k + 1].t : 1.0;
-      if (t1 - t0 < 1e-4) continue;
-      const p0 = new THREE.Vector3().lerpVectors(a, b, t0);
-      const p1 = new THREE.Vector3().lerpVectors(a, b, t1);
-      const [x1, y1] = projectToView2D(p0, view);
-      const [x2, y2] = projectToView2D(p1, view);
-      if (Math.hypot(x2 - x1, y2 - y1) < 0.08) continue;
-      updateBounds(x1, y1);
-      updateBounds(x2, y2);
-      segments.push({ x1, y1, x2, y2, hidden: !splitTs[k].visible });
-    }
+    splitEdgeByVisibility(
+      a,
+      b,
+      isPointHidden,
+      projectFn,
+      0.08,
+      ptTmp,
+      p0Tmp,
+      p1Tmp,
+      segments,
+      updateBounds
+    );
   }
 
   const hatchSegments: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
@@ -220,184 +488,31 @@ export function computeExactDualHLR(
   sectionState: SectionPlaneState
 ): DualHLRResult {
   const tStart = performance.now();
-  const sec = resolveSectionPlane(sectionState);
-
-  const mergedTriPositions: number[] = [];
-  const worldGeomsForSlice: THREE.BufferGeometry[] = [];
-  const sharedEdges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
-  const frontExtraEdges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
-  const topExtraEdges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
-
-  const vA = new THREE.Vector3();
-  const vB = new THREE.Vector3();
-  const vC = new THREE.Vector3();
-
-  for (const solid of solids) {
-    if (!solid.visible) continue;
-    const asset = buildSolidAsset(solid);
-    const worldMat = buildSolidWorldMatrix(solid);
-
-    const worldGeo = asset.geometry.clone();
-    worldGeo.applyMatrix4(worldMat);
-    worldGeomsForSlice.push(worldGeo);
-
-    // Collect triangles (clipped by section plane if active)
-    const pos = worldGeo.getAttribute('position');
-    if (pos) {
-      for (let i = 0; i + 2 < pos.count; i += 3) {
-        vA.fromBufferAttribute(pos, i);
-        vB.fromBufferAttribute(pos, i + 1);
-        vC.fromBufferAttribute(pos, i + 2);
-        if (sec.enabled) {
-          const clipped = clipTriangleByPlane(vA, vB, vC, sec.origin, sec.normal);
-          for (const tri of clipped) {
-            mergedTriPositions.push(
-              tri[0].x, tri[0].y, tri[0].z,
-              tri[1].x, tri[1].y, tri[1].z,
-              tri[2].x, tri[2].y, tri[2].z
-            );
-          }
-        } else {
-          mergedTriPositions.push(
-            vA.x, vA.y, vA.z,
-            vB.x, vB.y, vB.z,
-            vC.x, vC.y, vC.z
-          );
-        }
-      }
-    }
-
-    // Collect sharp edges (EdgesGeometry)
-    const edgePos = asset.edgesGeometry.getAttribute('position');
-    if (edgePos) {
-      for (let i = 0; i + 1 < edgePos.count; i += 2) {
-        const p0 = new THREE.Vector3().fromBufferAttribute(edgePos, i).applyMatrix4(worldMat);
-        const p1 = new THREE.Vector3().fromBufferAttribute(edgePos, i + 1).applyMatrix4(worldMat);
-        if (sec.enabled) {
-          const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
-          if (clipped) sharedEdges3D.push(clipped);
-        } else {
-          sharedEdges3D.push([p0, p1]);
-        }
-      }
-    }
-
-    // Collect analytical curved silhouettes per orthographic direction
-    if (asset.meta.isConeLike || asset.meta.isSphere) {
-      const fSil = computeCurvedSilhouetteSegments(
-        asset.meta,
-        worldMat,
-        new THREE.Vector3(0, 0, -1)
-      );
-      for (let i = 0; i + 5 < fSil.length; i += 6) {
-        const p0 = new THREE.Vector3(fSil[i], fSil[i + 1], fSil[i + 2]);
-        const p1 = new THREE.Vector3(fSil[i + 3], fSil[i + 4], fSil[i + 5]);
-        if (sec.enabled) {
-          const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
-          if (clipped) frontExtraEdges3D.push(clipped);
-        } else {
-          frontExtraEdges3D.push([p0, p1]);
-        }
-      }
-
-      const tSil = computeCurvedSilhouetteSegments(
-        asset.meta,
-        worldMat,
-        new THREE.Vector3(0, -1, 0)
-      );
-      for (let i = 0; i + 5 < tSil.length; i += 6) {
-        const p0 = new THREE.Vector3(tSil[i], tSil[i + 1], tSil[i + 2]);
-        const p1 = new THREE.Vector3(tSil[i + 3], tSil[i + 4], tSil[i + 5]);
-        if (sec.enabled) {
-          const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
-          if (clipped) topExtraEdges3D.push(clipped);
-        } else {
-          topExtraEdges3D.push([p0, p1]);
-        }
-      }
-    }
-
-    disposeSolidAsset(asset);
-  }
-
-  // Section boundary + hatch lines
-  const hatch3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
-  if (sec.enabled && worldGeomsForSlice.length > 0) {
-    const slice = computeSectionSlice(worldGeomsForSlice, sec.origin, sec.normal);
-    const bPos = slice.boundaryLinesGeometry.getAttribute('position');
-    if (bPos) {
-      for (let i = 0; i + 1 < bPos.count; i += 2) {
-        sharedEdges3D.push([
-          new THREE.Vector3().fromBufferAttribute(bPos, i),
-          new THREE.Vector3().fromBufferAttribute(bPos, i + 1),
-        ]);
-      }
-    }
-    const hPos = slice.hatchLinesGeometry.getAttribute('position');
-    if (hPos) {
-      for (let i = 0; i + 1 < hPos.count; i += 2) {
-        hatch3D.push([
-          new THREE.Vector3().fromBufferAttribute(hPos, i),
-          new THREE.Vector3().fromBufferAttribute(hPos, i + 1),
-        ]);
-      }
-    }
-    // Add cap triangles to BVH so the cut solid stays opaque when raycasted
-    const cPos = slice.capMeshGeometry.getAttribute('position');
-    if (cPos) {
-      for (let i = 0; i + 2 < cPos.count; i += 3) {
-        mergedTriPositions.push(
-          cPos.getX(i), cPos.getY(i), cPos.getZ(i),
-          cPos.getX(i + 1), cPos.getY(i + 1), cPos.getZ(i + 1),
-          cPos.getX(i + 2), cPos.getY(i + 2), cPos.getZ(i + 2)
-        );
-      }
-    }
-    slice.boundaryLinesGeometry.dispose();
-    slice.hatchLinesGeometry.dispose();
-    slice.capMeshGeometry.dispose();
-  }
-
-  for (const g of worldGeomsForSlice) g.dispose();
-
-  let bvh: MeshBVH | null = null;
-  let mergedGeo: THREE.BufferGeometry | null = null;
-  if (mergedTriPositions.length >= 9) {
-    mergedGeo = new THREE.BufferGeometry();
-    mergedGeo.setAttribute(
-      'position',
-      new THREE.Float32BufferAttribute(mergedTriPositions, 3)
-    );
-    bvh = new MeshBVH(mergedGeo);
-  }
+  const prep = prepareHLRScene(solids, sectionState);
 
   const front = runSingleViewHLR(
-    bvh,
-    [...sharedEdges3D, ...frontExtraEdges3D],
-    hatch3D,
+    prep.bvh,
+    prep.rayDist,
+    [...prep.sharedEdges3D, ...prep.frontExtraEdges3D],
+    prep.hatch3D,
     'front'
   );
   const top = runSingleViewHLR(
-    bvh,
-    [...sharedEdges3D, ...topExtraEdges3D],
-    hatch3D,
+    prep.bvh,
+    prep.rayDist,
+    [...prep.sharedEdges3D, ...prep.topExtraEdges3D],
+    prep.hatch3D,
     'top'
   );
 
-  mergedGeo?.dispose();
+  prep.mergedGeo?.dispose();
 
   return {
     front,
     top,
+    featureVertices: prep.featureVertices,
     computeMs: Math.round((performance.now() - tStart) * 10) / 10,
   };
-}
-
-export interface PerspectiveHLRResult {
-  segments: VectorSegment2D[];
-  hatchSegments: Array<{ x1: number; y1: number; x2: number; y2: number }>;
-  labels: Array<{ key: string; text: string; x: number; y: number }>;
-  computeMs: number;
 }
 
 export function computeExactPerspectiveHLR(
@@ -408,172 +523,47 @@ export function computeExactPerspectiveHLR(
   height: number
 ): PerspectiveHLRResult {
   const tStart = performance.now();
-  const sec = resolveSectionPlane(sectionState);
+  const prep = prepareHLRScene(solids, sectionState, camera);
+  const edges3D = [...prep.sharedEdges3D, ...prep.perspExtraEdges3D];
 
-  const mergedTriPositions: number[] = [];
-  const worldGeomsForSlice: THREE.BufferGeometry[] = [];
-  const edges3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
-  const labels: Array<{ key: string; text: string; x: number; y: number }> = [];
-
-  const vA = new THREE.Vector3();
-  const vB = new THREE.Vector3();
-  const vC = new THREE.Vector3();
-  camera.updateMatrixWorld();
   const camPos = camera.position.clone();
   const isOrtho = (camera as THREE.OrthographicCamera).isOrthographicCamera === true;
   const orthoViewDir = new THREE.Vector3();
   camera.getWorldDirection(orthoViewDir);
 
+  const projTmp = new THREE.Vector3();
   const projectPx = (wp: THREE.Vector3): [number, number, boolean] => {
-    const p = wp.clone().project(camera);
-    const visibleInFrustum = p.z >= -1 && p.z <= 1;
-    const x = (p.x * 0.5 + 0.5) * width;
-    const y = (-p.y * 0.5 + 0.5) * height;
+    projTmp.copy(wp).project(camera);
+    const visibleInFrustum = projTmp.z >= -1 && projTmp.z <= 1;
+    const x = (projTmp.x * 0.5 + 0.5) * width;
+    const y = (-projTmp.y * 0.5 + 0.5) * height;
     return [x, y, visibleInFrustum];
   };
 
-  for (const solid of solids) {
-    if (!solid.visible) continue;
-    const asset = buildSolidAsset(solid);
-    const worldMat = buildSolidWorldMatrix(solid);
-
-    const worldGeo = asset.geometry.clone();
-    worldGeo.applyMatrix4(worldMat);
-    worldGeomsForSlice.push(worldGeo);
-
-    const pos = worldGeo.getAttribute('position');
-    if (pos) {
-      for (let i = 0; i + 2 < pos.count; i += 3) {
-        vA.fromBufferAttribute(pos, i);
-        vB.fromBufferAttribute(pos, i + 1);
-        vC.fromBufferAttribute(pos, i + 2);
-        if (sec.enabled) {
-          const clipped = clipTriangleByPlane(vA, vB, vC, sec.origin, sec.normal);
-          for (const tri of clipped) {
-            mergedTriPositions.push(
-              tri[0].x, tri[0].y, tri[0].z,
-              tri[1].x, tri[1].y, tri[1].z,
-              tri[2].x, tri[2].y, tri[2].z
-            );
-          }
-        } else {
-          mergedTriPositions.push(
-            vA.x, vA.y, vA.z,
-            vB.x, vB.y, vB.z,
-            vC.x, vC.y, vC.z
-          );
-        }
-      }
+  const labels: Array<{ key: string; text: string; x: number; y: number }> = [];
+  for (const fv of prep.featureVertices) {
+    const [lx, ly, inFrustum] = projectPx(fv.worldPos);
+    if (inFrustum && lx >= 8 && lx <= width - 8 && ly >= 8 && ly <= height - 8) {
+      labels.push({ key: `${fv.id}-p3d`, text: fv.baseLabel, x: lx, y: ly });
     }
-
-    const edgePos = asset.edgesGeometry.getAttribute('position');
-    if (edgePos) {
-      for (let i = 0; i + 1 < edgePos.count; i += 2) {
-        const p0 = new THREE.Vector3().fromBufferAttribute(edgePos, i).applyMatrix4(worldMat);
-        const p1 = new THREE.Vector3().fromBufferAttribute(edgePos, i + 1).applyMatrix4(worldMat);
-        if (sec.enabled) {
-          const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
-          if (clipped) edges3D.push(clipped);
-        } else {
-          edges3D.push([p0, p1]);
-        }
-      }
-    }
-
-    if (asset.meta.isConeLike || asset.meta.isSphere) {
-      const solidCenter = asset.meta.baseCenterLocal
-        .clone()
-        .lerp(asset.meta.topCenterLocal, 0.5)
-        .applyMatrix4(worldMat);
-      const pViewDir = isOrtho ? orthoViewDir : solidCenter.sub(camPos).normalize();
-      const pSil = computeCurvedSilhouetteSegments(asset.meta, worldMat, pViewDir);
-      for (let i = 0; i + 5 < pSil.length; i += 6) {
-        const p0 = new THREE.Vector3(pSil[i], pSil[i + 1], pSil[i + 2]);
-        const p1 = new THREE.Vector3(pSil[i + 3], pSil[i + 4], pSil[i + 5]);
-        if (sec.enabled) {
-          const clipped = clipSegmentByPlane(p0, p1, sec.origin, sec.normal);
-          if (clipped) edges3D.push(clipped);
-        } else {
-          edges3D.push([p0, p1]);
-        }
-      }
-    }
-
-    for (const fv of asset.featureVertices) {
-      const wp = fv.localPos.clone().applyMatrix4(worldMat);
-      const [lx, ly, inFrustum] = projectPx(wp);
-      if (inFrustum && lx >= 8 && lx <= width - 8 && ly >= 8 && ly <= height - 8) {
-        labels.push({ key: `${fv.id}-p3d`, text: fv.baseLabel, x: lx, y: ly });
-      }
-    }
-
-    disposeSolidAsset(asset);
-  }
-
-  const hatch3D: Array<[THREE.Vector3, THREE.Vector3]> = [];
-  if (sec.enabled && worldGeomsForSlice.length > 0) {
-    const slice = computeSectionSlice(worldGeomsForSlice, sec.origin, sec.normal);
-    const bPos = slice.boundaryLinesGeometry.getAttribute('position');
-    if (bPos) {
-      for (let i = 0; i + 1 < bPos.count; i += 2) {
-        edges3D.push([
-          new THREE.Vector3().fromBufferAttribute(bPos, i),
-          new THREE.Vector3().fromBufferAttribute(bPos, i + 1),
-        ]);
-      }
-    }
-    const hPos = slice.hatchLinesGeometry.getAttribute('position');
-    if (hPos) {
-      for (let i = 0; i + 1 < hPos.count; i += 2) {
-        hatch3D.push([
-          new THREE.Vector3().fromBufferAttribute(hPos, i),
-          new THREE.Vector3().fromBufferAttribute(hPos, i + 1),
-        ]);
-      }
-    }
-    const cPos = slice.capMeshGeometry.getAttribute('position');
-    if (cPos) {
-      for (let i = 0; i + 2 < cPos.count; i += 3) {
-        mergedTriPositions.push(
-          cPos.getX(i), cPos.getY(i), cPos.getZ(i),
-          cPos.getX(i + 1), cPos.getY(i + 1), cPos.getZ(i + 1),
-          cPos.getX(i + 2), cPos.getY(i + 2), cPos.getZ(i + 2)
-        );
-      }
-    }
-    slice.boundaryLinesGeometry.dispose();
-    slice.hatchLinesGeometry.dispose();
-    slice.capMeshGeometry.dispose();
-  }
-
-  for (const g of worldGeomsForSlice) g.dispose();
-
-  let bvh: MeshBVH | null = null;
-  let mergedGeo: THREE.BufferGeometry | null = null;
-  if (mergedTriPositions.length >= 9) {
-    mergedGeo = new THREE.BufferGeometry();
-    mergedGeo.setAttribute(
-      'position',
-      new THREE.Float32BufferAttribute(mergedTriPositions, 3)
-    );
-    bvh = new MeshBVH(mergedGeo);
   }
 
   const ray = new THREE.Ray();
   const dirTmp = new THREE.Vector3();
   const ptTmp = new THREE.Vector3();
+  const p0Tmp = new THREE.Vector3();
+  const p1Tmp = new THREE.Vector3();
   const originTmp = new THREE.Vector3();
-  const orthoRayDist = 500;
 
   const isPointHidden = (p: THREE.Vector3): boolean => {
-    if (!bvh) return false;
+    if (!prep.bvh) return false;
     if (isOrtho) {
-      originTmp.copy(p).addScaledVector(orthoViewDir, -orthoRayDist);
+      originTmp.copy(p).addScaledVector(orthoViewDir, -prep.rayDist);
       ray.origin.copy(originTmp);
       ray.direction.copy(orthoViewDir);
-      const hit = bvh.raycastFirst(ray, THREE.DoubleSide);
+      const hit = prep.bvh.raycastFirst(ray, THREE.DoubleSide);
       if (!hit) return false;
-      return hit.distance < orthoRayDist - 0.18;
+      return hit.distance < prep.rayDist - 0.18;
     }
     dirTmp.copy(p).sub(camPos);
     const dist = dirTmp.length();
@@ -581,58 +571,28 @@ export function computeExactPerspectiveHLR(
     dirTmp.divideScalar(dist);
     ray.origin.copy(camPos);
     ray.direction.copy(dirTmp);
-    const hit = bvh.raycastFirst(ray, THREE.DoubleSide);
+    const hit = prep.bvh.raycastFirst(ray, THREE.DoubleSide);
     if (!hit) return false;
     return hit.distance < dist - 0.18;
   };
 
   const segments: VectorSegment2D[] = [];
   for (const [a, b] of edges3D) {
-    const len = a.distanceTo(b);
-    if (len < 1e-4) continue;
-
-    const steps = Math.max(8, Math.min(64, Math.ceil(len / 2.2)));
-    const visSamples: boolean[] = [];
-    for (let i = 0; i <= steps; i++) {
-      ptTmp.lerpVectors(a, b, i / steps);
-      visSamples.push(!isPointHidden(ptTmp));
-    }
-
-    const splitTs: Array<{ t: number; visible: boolean }> = [
-      { t: 0, visible: visSamples[0] },
-    ];
-    for (let i = 0; i < steps; i++) {
-      if (visSamples[i] !== visSamples[i + 1]) {
-        let lo = i / steps;
-        let hi = (i + 1) / steps;
-        const leftVis = visSamples[i];
-        for (let iter = 0; iter < 8; iter++) {
-          const mid = (lo + hi) * 0.5;
-          ptTmp.lerpVectors(a, b, mid);
-          const midVis = !isPointHidden(ptTmp);
-          if (midVis === leftVis) lo = mid;
-          else hi = mid;
-        }
-        splitTs.push({ t: (lo + hi) * 0.5, visible: visSamples[i + 1] });
-      }
-    }
-
-    for (let k = 0; k < splitTs.length; k++) {
-      const t0 = splitTs[k].t;
-      const t1 = k + 1 < splitTs.length ? splitTs[k + 1].t : 1.0;
-      if (t1 - t0 < 1e-4) continue;
-      const p0 = new THREE.Vector3().lerpVectors(a, b, t0);
-      const p1 = new THREE.Vector3().lerpVectors(a, b, t1);
-      const [x1, y1, vis1] = projectPx(p0);
-      const [x2, y2, vis2] = projectPx(p1);
-      if (!vis1 && !vis2) continue;
-      if (Math.hypot(x2 - x1, y2 - y1) < 0.4) continue;
-      segments.push({ x1, y1, x2, y2, hidden: !splitTs[k].visible });
-    }
+    splitEdgeByVisibility(
+      a,
+      b,
+      isPointHidden,
+      projectPx,
+      0.4,
+      ptTmp,
+      p0Tmp,
+      p1Tmp,
+      segments
+    );
   }
 
   const hatchSegments: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-  for (const [a, b] of hatch3D) {
+  for (const [a, b] of prep.hatch3D) {
     const [x1, y1, vis1] = projectPx(a);
     const [x2, y2, vis2] = projectPx(b);
     if (!vis1 && !vis2) continue;
@@ -640,7 +600,7 @@ export function computeExactPerspectiveHLR(
     hatchSegments.push({ x1, y1, x2, y2 });
   }
 
-  mergedGeo?.dispose();
+  prep.mergedGeo?.dispose();
 
   return {
     segments,

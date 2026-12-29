@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
+  Box,
   ChevronDown,
+  Compass,
   Download,
   Eye,
   FileCode2,
   FileText,
   Layers,
+  ListChecks,
   Redo2,
   Sparkles,
   Tag,
@@ -14,12 +17,22 @@ import {
   UnfoldHorizontal,
   Upload,
 } from 'lucide-react';
+import {
+  download2DConstructionPDF,
+  download2DConstructionSVG,
+} from '../projection/export2DConstruction';
 import { downloadDraftingPDF, downloadDraftingSVG } from '../projection/exportDrafting';
 import { PRESET_TEMPLATES } from '../store/presets';
 import { useSceneStore } from '../store/useSceneStore';
+import { AISolverModal } from './AISolverModal';
 import { DevelopmentModal } from './DevelopmentModal';
 
 export function TopToolbar() {
+  const workspaceMode = useSceneStore((s) => s.workspaceMode);
+  const construction2D = useSceneStore((s) => s.construction2D);
+  const stepsPanel = useSceneStore((s) => s.stepsPanel);
+  const requested3DAction = useSceneStore((s) => s.requested3DAction);
+
   const solids = useSceneStore((s) => s.solids);
   const sectionPlane = useSceneStore((s) => s.sectionPlane);
   const drafting = useSceneStore((s) => s.drafting);
@@ -27,6 +40,8 @@ export function TopToolbar() {
   const stepper = useSceneStore((s) => s.stepper);
   const activePresetId = useSceneStore((s) => s.activePresetId);
 
+  const setWorkspaceMode = useSceneStore((s) => s.setWorkspaceMode);
+  const updateStepsPanel = useSceneStore((s) => s.updateStepsPanel);
   const updateDrafting = useSceneStore((s) => s.updateDrafting);
   const updateIsometric = useSceneStore((s) => s.updateIsometric);
   const loadPreset = useSceneStore((s) => s.loadPreset);
@@ -35,9 +50,16 @@ export function TopToolbar() {
 
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [devModalOpen, setDevModalOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (requested3DAction?.action === 'open_development') {
+      setDevModalOpen(true);
+    }
+  }, [requested3DAction]);
 
   // Track zundo temporal undo/redo state reactively
   const [canUndo, setCanUndo] = useState(false);
@@ -235,71 +257,121 @@ export function TopToolbar() {
         </div>
       </div>
 
-      {/* Center: Drafting & HLR Toggles */}
-      <div className="flex items-center gap-1 shrink-0">
-        <TogglePill
-          active={drafting.showLabels}
-          onClick={() => updateDrafting({ showLabels: !drafting.showLabels })}
-          icon={<Tag className="w-3.5 h-3.5" />}
-          label="Labels"
-        />
-        <TogglePill
-          active={drafting.showProjectors}
-          onClick={() => updateDrafting({ showProjectors: !drafting.showProjectors })}
-          icon={<Layers className="w-3.5 h-3.5" />}
-          label="Projectors"
-        />
-        <TogglePill
-          active={drafting.showHiddenEdges}
-          onClick={() => updateDrafting({ showHiddenEdges: !drafting.showHiddenEdges })}
-          label="Hidden"
-        />
-        <TogglePill
-          active={drafting.showShadingIn2D}
-          onClick={() => updateDrafting({ showShadingIn2D: !drafting.showShadingIn2D })}
-          label="2D Shade"
-        />
-        <TogglePill
-          active={drafting.useExactVectorHLR}
-          onClick={() =>
-            updateDrafting({ useExactVectorHLR: !drafting.useExactVectorHLR })
-          }
-          icon={<Sparkles className="w-3.5 h-3.5" />}
-          label="BVH HLR"
-          accent="emerald"
-        />
-        <TogglePill
-          active={drafting.showTrueViewerPiP}
-          onClick={() =>
-            updateDrafting({ showTrueViewerPiP: !drafting.showTrueViewerPiP })
-          }
-          icon={<Eye className="w-3.5 h-3.5" />}
-          label="Viewer PiP"
-        />
-        <TogglePill
-          active={isometric.visible}
-          onClick={() => updateIsometric({ visible: !isometric.visible })}
-          label="Iso View"
-          accent="emerald"
-        />
+      {/* Center: Mode Switcher + 3D Drafting Toggles */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <div className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('3d')}
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+              workspaceMode === '3d'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Box className="w-3.5 h-3.5 text-sky-600" />
+            <span>3D Solids</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('2d')}
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+              workspaceMode === '2d'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5 text-indigo-600" />
+            <span>2D Constructions</span>
+          </button>
+        </div>
+
+        {workspaceMode === '3d' && (
+          <div className="flex items-center gap-1 ml-1">
+            <TogglePill
+              active={drafting.showLabels}
+              onClick={() => updateDrafting({ showLabels: !drafting.showLabels })}
+              icon={<Tag className="w-3.5 h-3.5" />}
+              label="Labels"
+            />
+            <TogglePill
+              active={drafting.showProjectors}
+              onClick={() => updateDrafting({ showProjectors: !drafting.showProjectors })}
+              icon={<Layers className="w-3.5 h-3.5" />}
+              label="Projectors"
+            />
+            <TogglePill
+              active={drafting.showHiddenEdges}
+              onClick={() => updateDrafting({ showHiddenEdges: !drafting.showHiddenEdges })}
+              label="Hidden"
+            />
+            <TogglePill
+              active={drafting.showShadingIn2D}
+              onClick={() => updateDrafting({ showShadingIn2D: !drafting.showShadingIn2D })}
+              label="2D Shade"
+            />
+            <TogglePill
+              active={drafting.useExactVectorHLR}
+              onClick={() =>
+                updateDrafting({ useExactVectorHLR: !drafting.useExactVectorHLR })
+              }
+              icon={<Sparkles className="w-3.5 h-3.5" />}
+              label="BVH HLR"
+              accent="emerald"
+            />
+            <TogglePill
+              active={drafting.showTrueViewerPiP}
+              onClick={() =>
+                updateDrafting({ showTrueViewerPiP: !drafting.showTrueViewerPiP })
+              }
+              icon={<Eye className="w-3.5 h-3.5" />}
+              label="Viewer PiP"
+            />
+            <TogglePill
+              active={isometric.visible}
+              onClick={() => updateIsometric({ visible: !isometric.visible })}
+              label="Iso View"
+              accent="emerald"
+            />
+          </div>
+        )}
       </div>
 
-      {/* Right: Develop & Vector Exports */}
+      {/* Right: AI Solver, Develop, Vector Exports & Steps Drawer Toggle */}
       <div className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
-          onClick={() => setDevModalOpen(true)}
-          title="Open 2D Surface Development (Unfolding)"
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-semibold text-indigo-800 shadow-2xs transition-colors whitespace-nowrap"
+          onClick={() => setAiModalOpen(true)}
+          title="Solve Engineering Drawing Problem from Image or Text"
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-violet-200 bg-violet-50 hover:bg-violet-100 text-[11px] font-semibold text-violet-800 shadow-2xs transition-colors whitespace-nowrap"
         >
-          <UnfoldHorizontal className="w-3.5 h-3.5 text-indigo-600" />
-          <span>Develop</span>
+          <Sparkles className="w-3.5 h-3.5 text-violet-600" />
+          <span>Solve AI</span>
         </button>
+
+        {workspaceMode === '3d' && (
+          <button
+            type="button"
+            onClick={() => setDevModalOpen(true)}
+            title="Open 2D Surface Development (Unfolding)"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-semibold text-indigo-800 shadow-2xs transition-colors whitespace-nowrap"
+          >
+            <UnfoldHorizontal className="w-3.5 h-3.5 text-indigo-600" />
+            <span>Develop</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
-            downloadDraftingSVG(solids, sectionPlane, drafting, stepper);
-            flashMsg('Exported SVG');
+            if (workspaceMode === '2d') {
+              if (construction2D) {
+                download2DConstructionSVG(construction2D);
+                flashMsg('Exported 2D Construction SVG');
+              }
+            } else {
+              downloadDraftingSVG(solids, sectionPlane, drafting, stepper);
+              flashMsg('Exported SVG');
+            }
           }}
           className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 shadow-2xs transition-colors whitespace-nowrap"
         >
@@ -309,17 +381,38 @@ export function TopToolbar() {
         <button
           type="button"
           onClick={() => {
-            downloadDraftingPDF(solids, sectionPlane, drafting, stepper);
-            flashMsg(
-              stepper.enabled && stepper.showAllStagesIn2D && stepper.stages.length > 0
-                ? 'Exported Multi-Stage A4 Landscape PDF'
-                : 'Exported A4 PDF'
-            );
+            if (workspaceMode === '2d') {
+              if (construction2D) {
+                download2DConstructionPDF(construction2D);
+                flashMsg('Exported 2D Construction A4 PDF');
+              }
+            } else {
+              downloadDraftingPDF(solids, sectionPlane, drafting, stepper);
+              flashMsg(
+                stepper.enabled && stepper.showAllStagesIn2D && stepper.stages.length > 0
+                  ? 'Exported Multi-Stage A4 Landscape PDF'
+                  : 'Exported A4 PDF'
+              );
+            }
           }}
           className="flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-[11px] font-medium text-white shadow-xs transition-colors whitespace-nowrap"
         >
           <FileText className="w-3.5 h-3.5" />
           <span>PDF</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => updateStepsPanel({ isOpen: !stepsPanel.isOpen })}
+          title="Toggle Steps Guide Drawer"
+          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+            stepsPanel.isOpen
+              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <ListChecks className="w-3.5 h-3.5" />
+          <span>Steps</span>
         </button>
       </div>
 
@@ -332,6 +425,10 @@ export function TopToolbar() {
       <DevelopmentModal
         isOpen={devModalOpen}
         onClose={() => setDevModalOpen(false)}
+      />
+      <AISolverModal
+        isOpen={aiModalOpen}
+        onClose={() => setAiModalOpen(false)}
       />
     </header>
   );
