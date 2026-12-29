@@ -387,6 +387,28 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
   const storedTargetTmp = useMemo(() => new THREE.Vector3(), []);
   const vDirTmp = useMemo(() => new THREE.Vector3(), []);
   const viewerViewProjTmp = useMemo(() => new THREE.Matrix4(), []);
+  const clampBoxTmp = useMemo(() => new THREE.Box3(), []);
+
+  const clampGizmoToFirstQuadrant = useCallback(() => {
+    if (!gizmoObj || transformTarget !== 'solid') return;
+    gizmoObj.updateMatrixWorld(true);
+    clampBoxTmp.makeEmpty();
+    clampBoxTmp.expandByObject(gizmoObj, true);
+    if (clampBoxTmp.isEmpty()) return;
+
+    let moved = false;
+    if (clampBoxTmp.min.y < 0) {
+      gizmoObj.position.y += -clampBoxTmp.min.y;
+      moved = true;
+    }
+    if (clampBoxTmp.min.z < 0.5) {
+      gizmoObj.position.z += 0.5 - clampBoxTmp.min.z;
+      moved = true;
+    }
+    if (moved) {
+      gizmoObj.updateMatrixWorld(true);
+    }
+  }, [gizmoObj, transformTarget, clampBoxTmp]);
 
   // Main Two-Pass + Multi-Viewport Scissor Render Loop (priority 1 takes over rendering)
   useFrame(() => {
@@ -1046,12 +1068,14 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
             mode={gizmoMode}
             space={transformTarget === 'viewer' && gizmoMode === 'rotate' ? 'local' : 'world'}
             size={0.95}
+            onChange={clampGizmoToFirstQuadrant}
             onMouseDown={() => {
               isGizmoDraggingRef.current = true;
               if (orbitRef.current) orbitRef.current.enabled = false;
               useSceneStore.temporal.getState().pause();
             }}
             onMouseUp={() => {
+              clampGizmoToFirstQuadrant();
               isGizmoDraggingRef.current = false;
               if (orbitRef.current) orbitRef.current.enabled = true;
               useSceneStore.temporal.getState().resume();

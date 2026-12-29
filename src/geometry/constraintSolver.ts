@@ -6,6 +6,7 @@ import type {
   SolidEntity,
 } from '../types/scene';
 import { buildSolidAsset, disposeSolidAsset } from './parametricSolids';
+import { clampSolidToFirstQuadrant } from './quadrantClamp';
 
 export interface SolidConstraintInput {
   restingOn:
@@ -118,14 +119,17 @@ export function solveSolidConstraints(
     ? { ...sectionPlane, enabled: false }
     : undefined;
 
-  const stage1Solid: SolidEntity = {
-    ...solid,
-    transform: {
-      position: [baseX, baseY, baseZ],
-      rotationDeg: [0, stage1RotY, 0],
-      pivotMode,
+  const stage1Solid = clampSolidToFirstQuadrant(
+    {
+      ...solid,
+      transform: {
+        position: [baseX, baseY, baseZ],
+        rotationDeg: [0, stage1RotY, 0],
+        pivotMode,
+      },
     },
-  };
+    { minHP: baseY, minVP: 15, snapToHP: true }
+  );
 
   // Stage 2: Solve Tilt Z from vertical (+Y).
   // Upright solid has axis at 90 deg to HP, so axis inclination θ to HP requires tilting (90 - θ) from vertical.
@@ -171,14 +175,17 @@ export function solveSolidConstraints(
   tiltZDeg = Math.round(tiltZDeg * 10) / 10;
   thetaDeg = Math.round(thetaDeg * 10) / 10;
 
-  const stage2Solid: SolidEntity = {
-    ...solid,
-    transform: {
-      position: [baseX, baseY, baseZ],
-      rotationDeg: [0, stage1RotY, tiltZDeg],
-      pivotMode,
+  const stage2Solid = clampSolidToFirstQuadrant(
+    {
+      ...solid,
+      transform: {
+        position: [baseX, baseY, baseZ],
+        rotationDeg: [0, stage1RotY, tiltZDeg],
+        pivotMode,
+      },
     },
-  };
+    { minHP: baseY, minVP: 15, snapToHP: true }
+  );
 
   // Stage 3: Solve Spin Y (β = apparent angle in Top View, or locus equation sin(β) = sin(φ)/cos(θ))
   let betaDeg = constraints.topViewAxisAngleVPDeg ?? 0;
@@ -203,14 +210,17 @@ export function solveSolidConstraints(
     phiDeg = betaDeg;
   }
 
-  const stage3Solid: SolidEntity = {
-    ...solid,
-    transform: {
-      position: [baseX, baseY, baseZ],
-      rotationDeg: [0, Math.round((stage1RotY + betaDeg) * 10) / 10, tiltZDeg],
-      pivotMode,
+  const stage3Solid = clampSolidToFirstQuadrant(
+    {
+      ...solid,
+      transform: {
+        position: [baseX, baseY, baseZ],
+        rotationDeg: [0, Math.round((stage1RotY + betaDeg) * 10) / 10, tiltZDeg],
+        pivotMode,
+      },
     },
-  };
+    { minHP: baseY, minVP: 15, snapToHP: true }
+  );
 
   const ts = Date.now().toString(36);
   const stages: ProjectionStage[] = [

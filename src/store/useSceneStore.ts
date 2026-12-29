@@ -17,6 +17,7 @@ import type {
   TransformTarget,
 } from '../types/scene';
 import { PRESET_TEMPLATES } from './presets';
+import { clampSolidToFirstQuadrant } from '../geometry/quadrantClamp';
 
 const INITIAL_PRESET = PRESET_TEMPLATES[0];
 
@@ -604,17 +605,27 @@ export const useSceneStore = create<SceneStoreState>()(
 
       updateSolidParams: (id, patch) =>
         set((state) => ({
-          solids: state.solids.map((s) =>
-            s.id === id ? { ...s, params: { ...s.params, ...patch } } : s
-          ),
+          solids: state.solids.map((s) => {
+            if (s.id !== id) return s;
+            const updated: SolidEntity = {
+              ...s,
+              params: { ...s.params, ...patch },
+            };
+            return clampSolidToFirstQuadrant(updated, { minHP: 0, minVP: 0.5 });
+          }),
           activePresetId: null,
         })),
 
       updateSolidTransform: (id, patch) =>
         set((state) => {
-          const nextSolids = state.solids.map((s) =>
-            s.id === id ? { ...s, transform: { ...s.transform, ...patch } } : s
-          );
+          const nextSolids = state.solids.map((s) => {
+            if (s.id !== id) return s;
+            const updated: SolidEntity = {
+              ...s,
+              transform: { ...s.transform, ...patch },
+            };
+            return clampSolidToFirstQuadrant(updated, { minHP: 0, minVP: 0.5 });
+          });
           const updatedSolid = nextSolids.find((s) => s.id === id);
           let nextStepper = state.stepper;
           if (state.stepper.enabled && updatedSolid) {
