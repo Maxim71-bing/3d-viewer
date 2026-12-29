@@ -2,7 +2,9 @@ import { useCallback, useState } from 'react';
 import { ImagePlus, KeyRound, Loader2, Sparkles, X } from 'lucide-react';
 import {
   clearSessionModel,
+  getAIProviderMode,
   getSavedApiKeys,
+  getSavedOrcaApiKeys,
   getSessionModel,
   setSessionModel,
 } from '../ai/apiKeyStore';
@@ -45,41 +47,63 @@ export function AISolverModal({
 
   if (!isOpen) return null;
 
-  const savedKeys = getSavedApiKeys();
+  const savedGeminiKeys = getSavedApiKeys();
+  const savedOrcaKeys = getSavedOrcaApiKeys();
+  const totalSavedKeys = savedGeminiKeys.length + savedOrcaKeys.length;
+  const providerMode = getAIProviderMode();
+  const usesOrca = providerMode !== 'gemini_only';
+
+  const submitSolve = async (maxDim: number, quality: number) => {
+    const compressed = await compressQuestionImage(selectedFile!, maxDim, quality);
+    const currentPreferred = getSessionModel();
+    const res = await fetch('/api/solve-question', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: compressed.base64,
+        mimeType: compressed.mimeType,
+        promptHint: promptHint.trim(),
+        providerMode,
+        orcaKeys: savedOrcaKeys.length > 0 ? savedOrcaKeys : undefined,
+        apiKeys: savedGeminiKeys.length > 0 ? savedGeminiKeys : undefined,
+        preferredModel: currentPreferred ?? undefined,
+      }),
+    });
+    const data = (await res.json()) as {
+      solution?: unknown;
+      modelId?: string;
+      usedModel?: string;
+      retryWithSmallerImage?: boolean;
+      error?: string;
+    };
+    return { res, data };
+  };
 
   const handleSolve = async () => {
     if (!selectedFile) return;
     setLoading(true);
     setErrorMsg(null);
     try {
-      const compressed = await compressQuestionImage(selectedFile);
-      const currentPreferred = getSessionModel();
-      const res = await fetch('/api/solve-question', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: compressed.base64,
-          mimeType: compressed.mimeType,
-          promptHint: promptHint.trim(),
-          apiKeys: savedKeys.length > 0 ? savedKeys : undefined,
-          preferredModel: currentPreferred ?? undefined,
-        }),
-      });
-      const data = (await res.json()) as {
-        solution?: unknown;
-        modelId?: string;
-        usedModel?: string;
-        error?: string;
-      };
+      const initialMaxDim = usesOrca ? 1024 : 1536;
+      const initialQuality = usesOrca ? 0.78 : 0.84;
+      let { res, data } = await submitSolve(initialMaxDim, initialQuality);
+
+      if ((!res.ok || !data.solution) && data.retryWithSmallerImage) {
+        ({ res, data } = await submitSolve(768, 0.72));
+      }
+
       if (!res.ok || !data.solution) {
         throw new Error(data.error || `Server returned ${res.status}`);
       }
-      if (data.modelId) {
+      if (data.modelId && data.modelId.startsWith('gemini-')) {
         setSessionModel(data.modelId);
         setSessionModelState(data.modelId);
       }
       const parsed = QuestionSolutionSchema.parse(data.solution);
-      const hydrated = sanitizeSolution(parsed, data.usedModel ?? 'gemini-3.8-flash');
+      const hydrated = sanitizeSolution(
+        parsed,
+        data.usedModel ?? 'deepseek/deepseek-v4.1-flash-1214-free'
+      );
       loadAISolution(hydrated);
       onClose();
     } catch (err) {
@@ -169,7 +193,8 @@ export function AISolverModal({
                   Drop, paste (Ctrl+V), or click to upload question screenshot
                 </div>
                 <div className="text-[10.5px] text-slate-500 mt-1">
-                  Auto-compressed to ≤1536px WebP • Supports all 6 EG curriculum archetypes
+                  Auto-compressed to ≤{usesOrca ? '1024px' : '1536px'} WebP • Supports
+                  all 6 EG curriculum archetypes
                 </div>
               </>
             )}
@@ -198,8 +223,8 @@ export function AISolverModal({
               >
                 <KeyRound className="w-3.5 h-3.5 text-amber-600" />
                 <span>
-                  {savedKeys.length > 0
-                    ? `API Keys (${savedKeys.length})`
+                  {totalSavedKeys > 0
+                    ? `API Keys (${totalSavedKeys})`
                     : 'Add API Keys'}
                 </span>
               </button>

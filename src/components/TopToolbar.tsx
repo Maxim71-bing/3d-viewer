@@ -15,7 +15,7 @@ import {
   UnfoldHorizontal,
   Upload,
 } from 'lucide-react';
-import { getSavedApiKeys } from '../ai/apiKeyStore';
+import { getTotalSavedApiKeyCount } from '../ai/apiKeyStore';
 import { downloadDraftingPDF, downloadDraftingSVG } from '../projection/exportDrafting';
 import { PRESET_TEMPLATES } from '../store/presets';
 import { useSceneStore } from '../store/useSceneStore';
@@ -43,11 +43,11 @@ export function TopToolbar() {
   const setDevModalOpen = useSceneStore((s) => s.setDevelopmentModalOpen);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [keysModalOpen, setKeysModalOpen] = useState(false);
-  const [savedKeyCount, setSavedKeyCount] = useState(() => getSavedApiKeys().length);
+  const [savedKeyCount, setSavedKeyCount] = useState(() => getTotalSavedApiKeyCount());
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const sync = () => setSavedKeyCount(getSavedApiKeys().length);
+    const sync = () => setSavedKeyCount(getTotalSavedApiKeyCount());
     window.addEventListener('orthosight-api-keys-changed', sync);
     return () => window.removeEventListener('orthosight-api-keys-changed', sync);
   }, []);

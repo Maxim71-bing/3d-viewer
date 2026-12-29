@@ -99,3 +99,40 @@ export type QuestionSolution = z.infer<typeof QuestionSolutionSchema>;
 export function getQuestionResponseJsonSchema() {
   return z.toJSONSchema(QuestionSolutionSchema);
 }
+
+function enforceStrictObjectSchema(node: unknown): unknown {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      enforceStrictObjectSchema(node[i]);
+    }
+    return node;
+  }
+  const obj = node as Record<string, unknown>;
+  if (obj.type === 'object' && obj.properties && typeof obj.properties === 'object') {
+    const props = obj.properties as Record<string, unknown>;
+    obj.additionalProperties = false;
+    obj.required = Object.keys(props);
+    for (const key of Object.keys(props)) {
+      enforceStrictObjectSchema(props[key]);
+    }
+  }
+  if (obj.items) {
+    enforceStrictObjectSchema(obj.items);
+  }
+  for (const compositeKey of ['anyOf', 'oneOf', 'allOf'] as const) {
+    if (Array.isArray(obj[compositeKey])) {
+      enforceStrictObjectSchema(obj[compositeKey]);
+    }
+  }
+  return obj;
+}
+
+export function getOpenAIStrictJsonSchema(): Record<string, unknown> {
+  const raw = structuredClone(z.toJSONSchema(QuestionSolutionSchema)) as Record<
+    string,
+    unknown
+  >;
+  delete raw.$schema;
+  return enforceStrictObjectSchema(raw) as Record<string, unknown>;
+}
