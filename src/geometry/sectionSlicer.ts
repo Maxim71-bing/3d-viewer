@@ -20,20 +20,28 @@ export function resolveSectionPlane(state: SectionPlaneState): SectionPlaneInfo 
   let normal: THREE.Vector3;
 
   if (state.axis === 'horizontal') {
-    origin = new THREE.Vector3(0, state.positionMm, 0);
+    origin = state.originWorld
+      ? new THREE.Vector3(...state.originWorld)
+      : new THREE.Vector3(0, state.positionMm, 0);
     normal = new THREE.Vector3(0, 1, 0);
   } else if (state.axis === 'vertical_vp') {
-    origin = new THREE.Vector3(0, 0, state.positionMm);
+    origin = state.originWorld
+      ? new THREE.Vector3(...state.originWorld)
+      : new THREE.Vector3(0, 0, state.positionMm);
     normal = new THREE.Vector3(0, 0, 1);
   } else if (state.axis === 'inclined_vp') {
     // Inclined cutting plane perpendicular to HP, inclined to VP at tiltDeg around Y
     const rad = THREE.MathUtils.degToRad(state.tiltDeg);
-    origin = new THREE.Vector3(0, 0, state.positionMm);
+    origin = state.originWorld
+      ? new THREE.Vector3(...state.originWorld)
+      : new THREE.Vector3(0, 0, state.positionMm);
     normal = new THREE.Vector3(Math.sin(rad), 0, Math.cos(rad)).normalize();
   } else {
     // Inclined cutting plane (perpendicular to VP, inclined to HP at tiltDeg around Z)
     const rad = THREE.MathUtils.degToRad(state.tiltDeg);
-    origin = new THREE.Vector3(0, state.positionMm, 0);
+    origin = state.originWorld
+      ? new THREE.Vector3(...state.originWorld)
+      : new THREE.Vector3(0, state.positionMm, 0);
     normal = new THREE.Vector3(-Math.sin(rad), Math.cos(rad), 0).normalize();
   }
 
@@ -160,13 +168,23 @@ export function computeSectionSlice(
 
       const eps = 1e-4;
       const hits: THREE.Vector3[] = [];
+      const pushHit = (pt: THREE.Vector3) => {
+        if (!hits.some((h) => h.distanceToSquared(pt) < 1e-8)) {
+          hits.push(pt);
+        }
+      };
 
       const checkEdge = (v1: THREE.Vector3, v2: THREE.Vector3, d1: number, d2: number) => {
         if ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) {
           const t = d1 / (d1 - d2);
-          hits.push(new THREE.Vector3().lerpVectors(v1, v2, t));
+          pushHit(new THREE.Vector3().lerpVectors(v1, v2, t));
+        } else if (Math.abs(d1) <= eps && Math.abs(d2) <= eps) {
+          pushHit(v1.clone());
+          pushHit(v2.clone());
         } else if (Math.abs(d1) <= eps && Math.abs(d2) > eps) {
-          hits.push(v1.clone());
+          pushHit(v1.clone());
+        } else if (Math.abs(d2) <= eps && Math.abs(d1) > eps) {
+          pushHit(v2.clone());
         }
       };
 
@@ -302,10 +320,14 @@ export function computeSectionSlice(
         if (ccwPoly.length <= 14) {
           for (let k = 0; k < ccwPoly.length; k++) {
             const [vx, vy] = ccwPoly[k];
-            if (
+            const dupPrev =
               k > 0 &&
-              Math.hypot(vx - ccwPoly[k - 1][0], vy - ccwPoly[k - 1][1]) < 0.3
-            ) {
+              Math.hypot(vx - ccwPoly[k - 1][0], vy - ccwPoly[k - 1][1]) < 0.3;
+            const dupFirst =
+              k > 0 &&
+              k === ccwPoly.length - 1 &&
+              Math.hypot(vx - ccwPoly[0][0], vy - ccwPoly[0][1]) < 0.3;
+            if (dupPrev || dupFirst) {
               continue;
             }
             cutVertices.push({
@@ -400,8 +422,13 @@ export function computeSectionSlice(
   }
 
   const planeAngleDeg =
-    Math.round(THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(Math.abs(n.y), 0, 1))) * 10) /
-    10;
+    Math.abs(n.y) < 0.05
+      ? Math.round(
+          THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(Math.abs(n.z), 0, 1))) * 10
+        ) / 10
+      : Math.round(
+          THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(Math.abs(n.y), 0, 1))) * 10
+        ) / 10;
 
   return {
     boundaryLinesGeometry,

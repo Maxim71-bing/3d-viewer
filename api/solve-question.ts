@@ -9,13 +9,12 @@ interface ModelSlot {
   thinkingLevel?: ThinkingLevel;
 }
 
-// Ordered highest-to-lowest capability (verified against Gemini API; no 404/deprecated models)
+// Active high-capability lineup (excluding deprecated 3.5-flash/2.5-pro and weak 3.1-flash-lite)
 const MODEL_SLOTS: ModelSlot[] = [
   { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.MEDIUM },
-  { model: 'gemini-3.7-flash', thinkingLevel: ThinkingLevel.MEDIUM },
+  { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.MEDIUM },
   { model: 'gemini-3.6-flash', thinkingLevel: ThinkingLevel.MEDIUM },
-  { model: 'gemini-3.5-flash' },
-  { model: 'gemini-3.1-flash-lite' },
+  { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.LOW },
 ];
 
 const keyCooldownMap = new Map<string, number>();
@@ -30,25 +29,30 @@ CRITICAL COORDINATE & UNIT RULES:
 2. Diameter to Radius: Whenever a question specifies a diameter (e.g., "base diameter 50 mm", "Ø40 cylinder", "top diameter 30 mm"), ALWAYS halve it for \`baseRadiusMm\` / \`topRadiusMm\` (e.g., diameter 50 mm -> baseRadiusMm: 25).
 3. Multiple Solids (\`solids[]\`):
    - Always return at least 1 solid in \`solids\`.
-   - For \`isometric_combined\` questions (e.g., "frustum of a cone placed centrally on a square slab"), emit multiple entries in \`solids[]\` and set \`positionMm: [x, y, z]\` so upper solids rest on top of lower solids (e.g., slab at [0, 0, 55] with heightMm: 20, upper solid at [0, 20, 55]).
+   - For \`isometric_combined\` questions (e.g., "frustum of a cone placed centrally on a square slab"), emit multiple entries in \`solids[]\` and set \`positionMm: [x, y, z]\` so upper solids rest on top of lower solids.
 4. Symbolic Constraints (\`constraints\`):
    - Do NOT compute inverse trigonometry yourself; emit exact symbolic constraints in \`constraints\`:
      * \`restingOn\`: 'base_hp' | 'base_edge_hp' | 'base_corner_hp' | 'slant_edge_hp' | 'triangular_face_hp' | 'rectangular_face_hp' | 'generator_hp'
-     * \`axisInclinationHPDeg\`: angle of axis to HP (e.g., "axis inclined at 30° to HP" -> 30).
+     * \`axisInclinationHPDeg\`: angle of axis to HP (e.g., "axis inclined at 30° to HP" -> 30, "axis parallel to HP" -> 0).
      * \`apexHeightAboveHPMm\`: if apex height above HP is given instead of axis angle.
-     * \`axisInclinationVPDeg\` vs \`topViewAxisAngleVPDeg\`: use \`axisInclinationVPDeg\` for true inclination to VP, or \`topViewAxisAngleVPDeg\` when the question says "top view of axis / appears inclined to VP".
+     * \`axisInclinationVPDeg\` vs \`topViewAxisAngleVPDeg\`: ONLY set these when the axis is inclined to VP. If the axis is parallel to VP ("parallel to both HP and VP"), set BOTH \`axisInclinationVPDeg: null\` and \`topViewAxisAngleVPDeg: null\` (never emit 0).
+     * \`distanceInFrontOfVPMm\`: always leave enough clearance in front of VP (>= circumradius + 18 mm, e.g., 55 mm) so the solid does not touch the XY line.
 5. Section Plane (\`sectionPlane\`):
    - \`axis: 'inclined'\`: cutting plane is perpendicular to VP and inclined at \`tiltDeg\` to HP.
    - \`axis: 'inclined_vp'\`: cutting plane is perpendicular to HP and inclined at \`tiltDeg\` to VP.
-   - \`positionMm\` is ALWAYS measured from the base / HP (Y = 0) or VP (Z = 0). If a question says "section plane passes through a point 20 mm from the apex", convert it to \`positionMm = heightMm - 20\`.
+   - \`axisCutRatio\`: fraction along the solid's 3D axis from base (0.0) to top/apex (1.0). Use \`0.5\` when the plane "bisects the axis", or \`offsetFromBase / heightMm\` (e.g., "20 mm from apex" -> \`(heightMm - 20) / heightMm\`).
+   - \`flip\`: use \`false\` by default so the front/top half facing the observer is removed to expose the hatched cut face.
 6. CSG Operations (\`csgOps\`):
    - \`box\`: \`dims: [widthX, heightY, depthZ]\`, \`position: [x, y, z]\` is the box CENTER (so a box of height 40 resting on HP has \`position: [0, 20, 0]\`).
    - \`cylinder\`: \`dims: [radius, height, 0]\`, \`position: [x, y, z]\` is the cylinder CENTER (halve any diameter!).
    - \`wedge\` / \`slot\`: \`dims: [widthX, heightY, depthZ]\`, \`position: [x, y, z]\` is the CENTER.
    - Always start \`csgOps\` with \`op: 'base'\`, followed by \`'union'\` or \`'subtract'\`.
-7. Visual-Ray Perspective & Side View:
+7. Visual-Ray Perspective, Side View & Result Panels:
    - For \`perspective_visual_ray\`, populate \`perspectiveRig\` and set \`stationPoint\`.
-   - For 3-view \`pictorial_block\`, set \`showSideView: true\`.`;
+   - For 3-view \`pictorial_block\`, set \`showSideView: true\`.
+   - Set \`openTrueShape: true\` if the question asks for a true shape of section or sectional view.
+   - Set \`openDevelopment: true\` if the question asks for development of surfaces.
+   - Set \`openIsometric: true\` for isometric / combined isometric questions.`;
 
 function getErrorStatus(err: unknown): number | null {
   if (!err || typeof err !== 'object') return null;
@@ -139,6 +143,7 @@ export default async function handler(
   keyCursor = (keyCursor + 1) % keys.length;
 
   let lastError: unknown = null;
+  const diagnostics: string[] = [];
   const now = Date.now();
 
   for (let mAttempt = 0; mAttempt < orderedSlots.length; mAttempt++) {
@@ -198,6 +203,10 @@ export default async function handler(
       } catch (err) {
         lastError = err;
         const status = getErrorStatus(err);
+        const msg = err instanceof Error ? err.message : String(err);
+        diagnostics.push(`${slot.model}[key#${kIdx + 1}]: ${status ?? 'ERR'} ${msg.slice(0, 120)}`);
+        console.error('[solve-question]', slot.model, `key#${kIdx + 1}`, status, msg);
+
         if (status === 503) {
           modelCooldownMap.set(slot.model, Date.now() + 60_000);
           break;
@@ -216,5 +225,6 @@ export default async function handler(
       lastError instanceof Error
         ? lastError.message
         : 'All Gemini solver slots failed or are in cooldown.',
+    diagnostics,
   });
 }

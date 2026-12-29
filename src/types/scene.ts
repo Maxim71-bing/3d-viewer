@@ -71,6 +71,7 @@ export interface SectionPlaneState {
   positionMm: number;  // Offset along active axis (or height above HP for inclined)
   tiltDeg: number;     // Inclination angle in degrees (for inclined / inclined_vp mode)
   flip: boolean;       // Flip which half is kept
+  originWorld?: [number, number, number]; // Optional exact world-space anchor on solid axis
 }
 
 export interface PerspectiveRigState {

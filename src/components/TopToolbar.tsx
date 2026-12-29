@@ -39,7 +39,8 @@ export function TopToolbar() {
   const exportSceneJSON = useSceneStore((s) => s.exportSceneJSON);
 
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
-  const [devModalOpen, setDevModalOpen] = useState(false);
+  const devModalOpen = useSceneStore((s) => s.developmentModalOpen);
+  const setDevModalOpen = useSceneStore((s) => s.setDevelopmentModalOpen);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [keysModalOpen, setKeysModalOpen] = useState(false);
   const [savedKeyCount, setSavedKeyCount] = useState(() => getSavedApiKeys().length);

@@ -1,4 +1,8 @@
-import { solveSolidConstraints } from '../geometry/constraintSolver';
+import {
+  computeAxisCutOrigin,
+  computeCircumradius,
+  solveSolidConstraints,
+} from '../geometry/constraintSolver';
 import type {
   CsgOp,
   PerspectiveRigState,
@@ -18,6 +22,9 @@ export interface SanitizedHydrationPayload {
   viewer?: Partial<PseudoViewerState>;
   perspectiveRig?: PerspectiveRigState;
   showSideView: boolean;
+  openTrueShape: boolean;
+  openDevelopment: boolean;
+  openIsometric: boolean;
   aiMeta: {
     parsedQuestion: string;
     finalAnswer: string;
@@ -54,7 +61,6 @@ export function sanitizeSolution(
 
   const ts = Date.now().toString(36);
   const defaultY = clamp(raw.constraints?.heightAboveHPMm ?? 0, 0, 80);
-  const defaultZ = clamp(raw.constraints?.distanceInFrontOfVPMm ?? 55, 20, 120);
 
   const solids: SolidEntity[] = raw.solids.map((spec, idx) => {
     const sides = spec.sides != null ? Math.round(clamp(spec.sides, 3, 12)) : 6;
@@ -79,15 +85,7 @@ export function sanitizeSolution(
       Boolean(sanitizedCsgOps?.length) &&
       (spec.kind === 'csg_block' || sanitizedCsgOps![0].op === 'base');
 
-    const pos: [number, number, number] = spec.positionMm
-      ? [
-          clamp(spec.positionMm[0], -150, 150),
-          clamp(spec.positionMm[1], 0, 150),
-          clamp(spec.positionMm[2], 10, 150),
-        ]
-      : [0, defaultY, defaultZ];
-
-    return {
+    const baseEntity: SolidEntity = {
       id: `ai-solid-${ts}-${idx + 1}`,
       label: spec.label || `AI Solid ${idx + 1}`,
       kind: hasBaseCsg ? 'csg_block' : spec.kind,
@@ -102,16 +100,38 @@ export function sanitizeSolution(
         ...(idx === 0 && sanitizedCsgOps?.length ? { csgOps: sanitizedCsgOps } : {}),
       },
       transform: {
-        position: pos,
+        position: [0, defaultY, 55],
         rotationDeg: [0, 0, 0],
         pivotMode: 'base_center',
       },
       visible: true,
     };
+
+    const minClearZ = Math.ceil(computeCircumradius(baseEntity) + 18);
+    const defaultZ = Math.max(
+      minClearZ,
+      clamp(raw.constraints?.distanceInFrontOfVPMm ?? 55, 20, 120)
+    );
+
+    const pos: [number, number, number] = spec.positionMm
+      ? [
+          clamp(spec.positionMm[0], -150, 150),
+          clamp(spec.positionMm[1], 0, 150),
+          Math.max(minClearZ, clamp(spec.positionMm[2], 10, 150)),
+        ]
+      : [0, defaultY, defaultZ];
+
+    return {
+      ...baseEntity,
+      transform: {
+        ...baseEntity.transform,
+        position: pos,
+      },
+    };
   });
 
   const primarySolid = solids[0];
-  const sectionPlane: SectionPlaneState = raw.sectionPlane
+  let sectionPlane: SectionPlaneState = raw.sectionPlane
     ? {
         enabled: raw.sectionPlane.enabled,
         axis: raw.sectionPlane.axis,
@@ -126,6 +146,11 @@ export function sanitizeSolution(
         tiltDeg: 45,
         flip: false,
       };
+
+  const axisCutRatio =
+    raw.sectionPlane?.axisCutRatio != null
+      ? clamp(raw.sectionPlane.axisCutRatio, 0, 1)
+      : 0.5;
 
   let stages: ProjectionStage[] = [];
   let computedAnswer = raw.finalAnswerSummary;
@@ -151,11 +176,15 @@ export function sanitizeSolution(
           raw.constraints.topViewAxisAngleVPDeg != null
             ? clamp(raw.constraints.topViewAxisAngleVPDeg, -90, 90)
             : null,
-        distanceInFrontOfVPMm: raw.constraints.distanceInFrontOfVPMm,
+        distanceInFrontOfVPMm: primarySolid.transform.position[2],
         heightAboveHPMm: raw.constraints.heightAboveHPMm,
       },
-      sectionPlane
+      sectionPlane,
+      axisCutRatio
     );
+    if (solved.activeSectionPlane) {
+      sectionPlane = solved.activeSectionPlane;
+    }
     stages = solved.stages.map((st) => ({
       ...st,
       solidsSnapshot: [
@@ -165,7 +194,11 @@ export function sanitizeSolution(
     }));
     computedAnswer = `${raw.finalAnswerSummary} (θ=${solved.summary.thetaDeg}°, β=${solved.summary.betaDeg}°, L=${solved.summary.slantLengthMm} mm)`;
   } else if (sectionPlane.enabled) {
-    // Always provide 2 clickable stages for section/development problems
+    const cutOrigin = computeAxisCutOrigin(primarySolid, axisCutRatio);
+    sectionPlane = {
+      ...sectionPlane,
+      originWorld: cutOrigin,
+    };
     stages = [
       {
         id: `stage-1-${ts}`,
@@ -181,7 +214,7 @@ export function sanitizeSolution(
         id: `stage-2-${ts}`,
         index: 2,
         title: 'Stage 2: Section Cut & True Shape',
-        caption: `Cut by ${sectionPlane.axis.replace('_', ' ')} plane at ${sectionPlane.positionMm} mm`,
+        caption: `Cut by ${sectionPlane.axis.replace('_', ' ')} plane (${sectionPlane.tiltDeg}°)`,
         solidId: primarySolid.id,
         transform: primarySolid.transform,
         solidsSnapshot: solids,
@@ -189,7 +222,6 @@ export function sanitizeSolution(
       },
     ];
   } else {
-    // Always provide at least 1 stage for isometric/pictorial/perspective problems
     stages = [
       {
         id: `stage-1-${ts}`,
@@ -232,6 +264,11 @@ export function sanitizeSolution(
     viewer,
     perspectiveRig,
     showSideView: Boolean(raw.showSideView),
+    openTrueShape: Boolean(raw.openTrueShape ?? sectionPlane.enabled),
+    openDevelopment: Boolean(raw.openDevelopment),
+    openIsometric: Boolean(
+      raw.openIsometric ?? raw.archetype === 'isometric_combined'
+    ),
     aiMeta: {
       parsedQuestion: raw.parsedQuestion,
       finalAnswer: computedAnswer,

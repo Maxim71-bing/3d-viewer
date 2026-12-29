@@ -72,6 +72,7 @@ export const QuestionSolutionSchema = z.object({
       enabled: z.boolean(),
       axis: z.enum(['horizontal', 'vertical_vp', 'inclined', 'inclined_vp']),
       positionMm: z.number(),
+      axisCutRatio: z.number().nullable(),
       tiltDeg: z.number(),
       flip: z.boolean(),
     })
@@ -88,6 +89,9 @@ export const QuestionSolutionSchema = z.object({
     })
     .nullable(),
   showSideView: z.boolean().nullable(),
+  openTrueShape: z.boolean().nullable(),
+  openDevelopment: z.boolean().nullable(),
+  openIsometric: z.boolean().nullable(),
 });
 
 export type QuestionSolution = z.infer<typeof QuestionSolutionSchema>;

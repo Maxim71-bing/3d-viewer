@@ -1,9 +1,11 @@
+import * as THREE from 'three';
 import type {
   PivotMode,
   ProjectionStage,
   SectionPlaneState,
   SolidEntity,
 } from '../types/scene';
+import { buildSolidAsset, disposeSolidAsset } from './parametricSolids';
 
 export interface SolidConstraintInput {
   restingOn:
@@ -24,6 +26,7 @@ export interface SolidConstraintInput {
 
 export interface SolvedConstraintsResult {
   stages: ProjectionStage[];
+  activeSectionPlane?: SectionPlaneState;
   summary: {
     thetaDeg: number;
     phiDeg: number;
@@ -32,7 +35,19 @@ export interface SolvedConstraintsResult {
   };
 }
 
-function computeCircumradius(solid: SolidEntity): number {
+function buildLocalWorldMatrix(solid: SolidEntity): THREE.Matrix4 {
+  const euler = new THREE.Euler(
+    THREE.MathUtils.degToRad(solid.transform.rotationDeg[0]),
+    THREE.MathUtils.degToRad(solid.transform.rotationDeg[1]),
+    THREE.MathUtils.degToRad(solid.transform.rotationDeg[2]),
+    'YXZ'
+  );
+  const quat = new THREE.Quaternion().setFromEuler(euler);
+  const pos = new THREE.Vector3(...solid.transform.position);
+  return new THREE.Matrix4().compose(pos, quat, new THREE.Vector3(1, 1, 1));
+}
+
+export function computeCircumradius(solid: SolidEntity): number {
   if (solid.kind === 'cone' || solid.kind === 'cone_frustum' || solid.kind === 'cylinder') {
     return Math.max(2, solid.params.baseRadius ?? 25);
   }
@@ -49,10 +64,29 @@ function computeCircumradius(solid: SolidEntity): number {
   return a / (2 * Math.sin(Math.PI / N));
 }
 
+export function computeAxisCutOrigin(
+  solid: SolidEntity,
+  axisCutRatio = 0.5
+): [number, number, number] {
+  const asset = buildSolidAsset(solid);
+  const mat = buildLocalWorldMatrix(solid);
+  const baseW = asset.meta.baseCenterLocal.clone().applyMatrix4(mat);
+  const topW = asset.meta.topCenterLocal.clone().applyMatrix4(mat);
+  const t = Math.min(1, Math.max(0, axisCutRatio));
+  const cutOrigin = baseW.lerp(topW, t);
+  disposeSolidAsset(asset);
+  return [
+    Math.round(cutOrigin.x * 100) / 100,
+    Math.round(cutOrigin.y * 100) / 100,
+    Math.round(cutOrigin.z * 100) / 100,
+  ];
+}
+
 export function solveSolidConstraints(
   solid: SolidEntity,
   constraints: SolidConstraintInput,
-  sectionPlane?: SectionPlaneState
+  sectionPlane?: SectionPlaneState,
+  axisCutRatio?: number | null
 ): SolvedConstraintsResult {
   const N = Math.max(3, solid.params.sides ?? 6);
   const h = Math.max(4, solid.params.height ?? 65);
@@ -79,6 +113,10 @@ export function solveSolidConstraints(
 
   // For odd-sided polygons or corner resting, align edge/corner cleanly
   const stage1RotY = constraints.restingOn === 'base_corner_hp' ? 180 / N : 0;
+
+  const disabledSection: SectionPlaneState | undefined = sectionPlane
+    ? { ...sectionPlane, enabled: false }
+    : undefined;
 
   const stage1Solid: SolidEntity = {
     ...solid,
@@ -142,7 +180,7 @@ export function solveSolidConstraints(
     },
   };
 
-  // Stage 3: Solve Spin Y (β = apparent angle in Top View, or locus equation cos(β) = cos(φ)/cos(θ))
+  // Stage 3: Solve Spin Y (β = apparent angle in Top View, or locus equation sin(β) = sin(φ)/cos(θ))
   let betaDeg = constraints.topViewAxisAngleVPDeg ?? 0;
   let phiDeg = constraints.axisInclinationVPDeg ?? 0;
 
@@ -155,10 +193,11 @@ export function solveSolidConstraints(
       constraints.axisInclinationVPDeg !== undefined
     ) {
       phiDeg = constraints.axisInclinationVPDeg;
-      const cosTheta = Math.max(0.05, Math.cos((thetaDeg * Math.PI) / 180));
-      const cosPhi = Math.cos((phiDeg * Math.PI) / 180);
-      const ratio = Math.min(1, Math.max(-1, cosPhi / cosTheta));
-      betaDeg = Math.round(((Math.acos(ratio) * 180) / Math.PI) * 10) / 10;
+      const thetaRad = (thetaDeg * Math.PI) / 180;
+      const phiRad = (phiDeg * Math.PI) / 180;
+      const cosTheta = Math.max(0.05, Math.cos(thetaRad));
+      const sinRatio = Math.min(1, Math.max(-1, Math.sin(phiRad) / cosTheta));
+      betaDeg = Math.round(((Math.asin(sinRatio) * 180) / Math.PI) * 10) / 10;
     }
   } else {
     phiDeg = betaDeg;
@@ -183,7 +222,7 @@ export function solveSolidConstraints(
       solidId: solid.id,
       transform: stage1Solid.transform,
       solidsSnapshot: [stage1Solid],
-      sectionPlane,
+      sectionPlane: disabledSection,
     },
     {
       id: `stage-2-${ts}`,
@@ -202,25 +241,49 @@ export function solveSolidConstraints(
       solidId: solid.id,
       transform: stage2Solid.transform,
       solidsSnapshot: [stage2Solid],
-      sectionPlane,
+      sectionPlane: disabledSection,
     },
   ];
 
-  if (Math.abs(betaDeg) > 0.1 || constraints.axisInclinationVPDeg != null) {
+  let finalSolid = stage2Solid;
+
+  if (Math.abs(betaDeg) > 0.1) {
+    finalSolid = stage3Solid;
     stages.push({
-      id: `stage-3-${ts}`,
-      index: 3,
-      title: `Stage 3: Inclined to VP (β=${betaDeg}°)`,
+      id: `stage-${stages.length + 1}-${ts}`,
+      index: stages.length + 1,
+      title: `Stage ${stages.length + 1}: Inclined to VP (β=${betaDeg}°)`,
       caption: `Top view rotated ${betaDeg}° to VP (φ=${phiDeg}°)`,
       solidId: solid.id,
       transform: stage3Solid.transform,
       solidsSnapshot: [stage3Solid],
-      sectionPlane,
+      sectionPlane: disabledSection,
+    });
+  }
+
+  let activeSectionPlane: SectionPlaneState | undefined = sectionPlane;
+  if (sectionPlane?.enabled) {
+    const cutOrigin = computeAxisCutOrigin(finalSolid, axisCutRatio ?? 0.5);
+    activeSectionPlane = {
+      ...sectionPlane,
+      enabled: true,
+      originWorld: cutOrigin,
+    };
+    stages.push({
+      id: `stage-${stages.length + 1}-${ts}`,
+      index: stages.length + 1,
+      title: `Stage ${stages.length + 1}: Section Cut & True Shape`,
+      caption: `Cut by ${sectionPlane.axis.replace('_', ' ')} plane (${sectionPlane.tiltDeg}°)`,
+      solidId: solid.id,
+      transform: finalSolid.transform,
+      solidsSnapshot: [finalSolid],
+      sectionPlane: activeSectionPlane,
     });
   }
 
   return {
     stages,
+    activeSectionPlane,
     summary: {
       thetaDeg,
       phiDeg,

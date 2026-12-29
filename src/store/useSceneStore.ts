@@ -193,6 +193,8 @@ export interface SceneStoreState extends SceneSnapshot {
   isometric: IsometricViewSettings;
   stepper: StepperState;
   perspectiveRig: PerspectiveRigState;
+  bottomLeftTab: 'isometric' | 'true_shape';
+  developmentModalOpen: boolean;
   aiMeta: {
     parsedQuestion?: string;
     finalAnswer?: string;
@@ -210,6 +212,8 @@ export interface SceneStoreState extends SceneSnapshot {
   setTransformTarget: (target: TransformTarget) => void;
   setGizmoMode: (mode: GizmoMode) => void;
   updateIsometric: (patch: Partial<IsometricViewSettings>) => void;
+  setBottomLeftTab: (tab: 'isometric' | 'true_shape') => void;
+  setDevelopmentModalOpen: (open: boolean) => void;
   updatePerspectiveRig: (patch: Partial<PerspectiveRigState>) => void;
   clearAIMeta: () => void;
   loadAISolution: (payload: {
@@ -219,6 +223,9 @@ export interface SceneStoreState extends SceneSnapshot {
     viewer?: Partial<PseudoViewerState>;
     perspectiveRig?: PerspectiveRigState;
     showSideView?: boolean;
+    openTrueShape?: boolean;
+    openDevelopment?: boolean;
+    openIsometric?: boolean;
     aiMeta?: {
       parsedQuestion?: string;
       finalAnswer?: string;
@@ -269,6 +276,8 @@ export const useSceneStore = create<SceneStoreState>()(
       isometric: { ...DEFAULT_ISOMETRIC_SETTINGS, ...(initialCopy.isometric ?? {}) },
       stepper: { ...DEFAULT_STEPPER_STATE, ...(initialCopy.stepper ?? {}) },
       perspectiveRig: { ...DEFAULT_PERSPECTIVE_RIG, ...(initialCopy.perspectiveRig ?? {}) },
+      bottomLeftTab: 'isometric',
+      developmentModalOpen: false,
       aiMeta: null,
       selectedSolidId: initialCopy.solids[0]?.id ?? null,
       transformTarget: 'solid',
@@ -292,6 +301,9 @@ export const useSceneStore = create<SceneStoreState>()(
           isometric: { ...state.isometric, ...patch },
         })),
 
+      setBottomLeftTab: (bottomLeftTab) => set({ bottomLeftTab }),
+      setDevelopmentModalOpen: (developmentModalOpen) => set({ developmentModalOpen }),
+
       updatePerspectiveRig: (patch) =>
         set((state) => ({
           perspectiveRig: { ...state.perspectiveRig, ...patch },
@@ -307,6 +319,8 @@ export const useSceneStore = create<SceneStoreState>()(
             hasStages && stages[0].solidsSnapshot?.length
               ? stages[0].solidsSnapshot
               : payload.solids;
+          const shouldOpenTrueShape = Boolean(payload.openTrueShape);
+          const shouldShowIsoPane = Boolean(payload.openIsometric || shouldOpenTrueShape);
           return {
             solids: initialSolids,
             selectedSolidId: initialSolids[0]?.id ?? null,
@@ -320,6 +334,11 @@ export const useSceneStore = create<SceneStoreState>()(
               payload.showSideView !== undefined
                 ? { ...state.drafting, showSideView: payload.showSideView }
                 : state.drafting,
+            isometric: shouldShowIsoPane
+              ? { ...state.isometric, visible: true }
+              : state.isometric,
+            bottomLeftTab: shouldOpenTrueShape ? 'true_shape' : state.bottomLeftTab,
+            developmentModalOpen: Boolean(payload.openDevelopment),
             stepper: {
               ...DEFAULT_STEPPER_STATE,
               enabled: hasStages,

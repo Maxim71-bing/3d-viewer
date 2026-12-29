@@ -1104,7 +1104,8 @@ export function ViewportWorkspace() {
   const resetOrthoCameraView = useSceneStore((s) => s.resetOrthoCameraView);
 
   const [pip2DMode, setPip2DMode] = useState(false);
-  const [bottomLeftTab, setBottomLeftTab] = useState<'isometric' | 'true_shape'>('isometric');
+  const bottomLeftTab = useSceneStore((s) => s.bottomLeftTab);
+  const setBottomLeftTab = useSceneStore((s) => s.setBottomLeftTab);
   const [isoSettingsOpen, setIsoSettingsOpen] = useState(false);
   const [isoZoom, setIsoZoom] = useState(1.0);
   const [isoPanX, setIsoPanX] = useState(0);
@@ -1767,7 +1768,7 @@ export function ViewportWorkspace() {
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
                 onWheel={(e) => e.stopPropagation()}
-                className="pointer-events-auto absolute top-12 left-2.5 flex items-center gap-1 rounded-lg bg-white/95 backdrop-blur px-2 py-1 shadow-md border border-indigo-200 z-25"
+                className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-white/95 backdrop-blur px-2 py-1 shadow-md border border-indigo-200 z-25"
               >
                 <button
                   type="button"
