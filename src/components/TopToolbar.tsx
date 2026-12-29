@@ -21,9 +21,11 @@ export function TopToolbar() {
   const solids = useSceneStore((s) => s.solids);
   const sectionPlane = useSceneStore((s) => s.sectionPlane);
   const drafting = useSceneStore((s) => s.drafting);
+  const isometric = useSceneStore((s) => s.isometric);
   const activePresetId = useSceneStore((s) => s.activePresetId);
 
   const updateDrafting = useSceneStore((s) => s.updateDrafting);
+  const updateIsometric = useSceneStore((s) => s.updateIsometric);
   const loadPreset = useSceneStore((s) => s.loadPreset);
   const importSceneJSON = useSceneStore((s) => s.importSceneJSON);
   const exportSceneJSON = useSceneStore((s) => s.exportSceneJSON);
@@ -269,6 +271,12 @@ export function TopToolbar() {
           }
           icon={<Eye className="w-3.5 h-3.5" />}
           label="Viewer PiP"
+        />
+        <TogglePill
+          active={isometric.visible}
+          onClick={() => updateIsometric({ visible: !isometric.visible })}
+          label="Iso View"
+          accent="emerald"
         />
       </div>
 

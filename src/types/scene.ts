@@ -50,6 +50,17 @@ export interface SectionPlaneState {
 }
 
 export type PerspViewMode = 'shaded' | 'shaded_hidden' | 'drafting_2d';
+export type IsometricDirection = 'NE' | 'NW' | 'SE' | 'SW';
+
+export interface IsometricViewSettings {
+  visible: boolean;
+  viewMode: PerspViewMode;
+  direction: IsometricDirection;
+  showLabels: boolean;
+  showHiddenEdges: boolean;
+  showAxes: boolean;
+  useExactVectorHLR: boolean;
+}
 
 export interface DraftingSettings {
   showLabels: boolean;
@@ -72,6 +83,7 @@ export interface SceneSnapshot {
   viewer: PseudoViewerState;
   sectionPlane: SectionPlaneState;
   drafting: DraftingSettings;
+  isometric?: IsometricViewSettings;
 }
 
 export interface PresetTemplate {

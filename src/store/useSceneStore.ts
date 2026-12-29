@@ -3,6 +3,7 @@ import { temporal } from 'zundo';
 import type {
   DraftingSettings,
   GizmoMode,
+  IsometricViewSettings,
   PseudoViewerState,
   SceneSnapshot,
   SectionPlaneState,
@@ -15,6 +16,16 @@ import type {
 import { PRESET_TEMPLATES } from './presets';
 
 const INITIAL_PRESET = PRESET_TEMPLATES[0];
+
+export const DEFAULT_ISOMETRIC_SETTINGS: IsometricViewSettings = {
+  visible: true,
+  viewMode: 'shaded_hidden',
+  direction: 'NE',
+  showLabels: true,
+  showHiddenEdges: true,
+  showAxes: true,
+  useExactVectorHLR: false,
+};
 
 function cloneSnapshot(snap: SceneSnapshot): SceneSnapshot {
   return JSON.parse(JSON.stringify(snap)) as SceneSnapshot;
@@ -86,7 +97,7 @@ export interface SceneStoreState extends SceneSnapshot {
   selectedSolidId: string | null;
   transformTarget: TransformTarget;
   gizmoMode: GizmoMode;
-  perspProjection: 'perspective' | 'isometric';
+  isometric: IsometricViewSettings;
   activePresetId: string | null;
   orthoZoom: number;
   orthoPanX: number;
@@ -97,7 +108,7 @@ export interface SceneStoreState extends SceneSnapshot {
   selectSolid: (id: string | null) => void;
   setTransformTarget: (target: TransformTarget) => void;
   setGizmoMode: (mode: GizmoMode) => void;
-  setPerspProjection: (proj: 'perspective' | 'isometric') => void;
+  updateIsometric: (patch: Partial<IsometricViewSettings>) => void;
   addSolid: (kind: SolidKind) => void;
   duplicateSolid: (id: string) => void;
   removeSolid: (id: string) => void;
@@ -126,10 +137,10 @@ export const useSceneStore = create<SceneStoreState>()(
   temporal(
     (set, get) => ({
       ...initialCopy,
+      isometric: { ...DEFAULT_ISOMETRIC_SETTINGS, ...(initialCopy.isometric ?? {}) },
       selectedSolidId: initialCopy.solids[0]?.id ?? null,
       transformTarget: 'solid',
       gizmoMode: 'translate',
-      perspProjection: 'perspective',
       activePresetId: INITIAL_PRESET.id,
       orthoZoom: 1.0,
       orthoPanX: 0,
@@ -144,7 +155,10 @@ export const useSceneStore = create<SceneStoreState>()(
 
       setTransformTarget: (transformTarget) => set({ transformTarget }),
       setGizmoMode: (gizmoMode) => set({ gizmoMode }),
-      setPerspProjection: (perspProjection) => set({ perspProjection }),
+      updateIsometric: (patch) =>
+        set((state) => ({
+          isometric: { ...state.isometric, ...patch },
+        })),
 
       addSolid: (kind) =>
         set((state) => {
@@ -277,6 +291,9 @@ export const useSceneStore = create<SceneStoreState>()(
             drafting: parsed.drafting
               ? { ...current.drafting, ...parsed.drafting }
               : current.drafting,
+            isometric: parsed.isometric
+              ? { ...current.isometric, ...parsed.isometric }
+              : current.isometric,
             selectedSolidId: parsed.solids[0]?.id ?? null,
             activePresetId: null,
           });
@@ -296,6 +313,7 @@ export const useSceneStore = create<SceneStoreState>()(
           viewer: s.viewer,
           sectionPlane: s.sectionPlane,
           drafting: s.drafting,
+          isometric: s.isometric,
         };
         return JSON.stringify(snap, null, 2);
       },
@@ -307,6 +325,7 @@ export const useSceneStore = create<SceneStoreState>()(
         viewer: state.viewer,
         sectionPlane: state.sectionPlane,
         drafting: state.drafting,
+        isometric: state.isometric,
       }),
     }
   )

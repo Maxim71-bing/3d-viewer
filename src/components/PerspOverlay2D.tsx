@@ -6,6 +6,9 @@ interface PerspOverlay2DProps {
   height: number;
   drafting: DraftingSettings;
   hlrResult: PerspectiveHLRResult | null;
+  showVectorsOverride?: boolean;
+  showLabelsOverride?: boolean;
+  showHiddenOverride?: boolean;
 }
 
 export function PerspOverlay2D({
@@ -13,19 +16,24 @@ export function PerspOverlay2D({
   height,
   drafting,
   hlrResult,
+  showVectorsOverride,
+  showLabelsOverride,
+  showHiddenOverride,
 }: PerspOverlay2DProps) {
   if (!hlrResult || width < 10 || height < 10) return null;
 
-  const showVectors = drafting.useExactVectorHLR;
+  const showVectors = showVectorsOverride ?? drafting.useExactVectorHLR;
   const showLabels =
-    drafting.showLabels && drafting.perspViewMode === 'drafting_2d';
+    showLabelsOverride ??
+    (drafting.showLabels && drafting.perspViewMode === 'drafting_2d');
 
   if (!showVectors && !showLabels) return null;
 
   const showHidden =
-    drafting.showHiddenEdges &&
-    (drafting.perspViewMode === 'shaded_hidden' ||
-      drafting.perspViewMode === 'drafting_2d');
+    showHiddenOverride ??
+    (drafting.showHiddenEdges &&
+      (drafting.perspViewMode === 'shaded_hidden' ||
+        drafting.perspViewMode === 'drafting_2d'));
 
   return (
     <svg
