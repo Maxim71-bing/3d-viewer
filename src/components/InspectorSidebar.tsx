@@ -1,0 +1,877 @@
+import { useState } from 'react';
+import {
+  Box,
+  Copy,
+  Eye,
+  EyeOff,
+  Plus,
+  Scissors,
+  Sliders,
+  Trash2,
+} from 'lucide-react';
+import { useSceneStore } from '../store/useSceneStore';
+import type { PivotMode, SolidKind } from '../types/scene';
+
+type InspectorTab = 'solids' | 'viewer' | 'section';
+
+const SOLID_LIBRARY: Array<{ kind: SolidKind; label: string; short: string }> = [
+  { kind: 'prism', label: 'Polygonal Prism', short: 'Prism' },
+  { kind: 'pyramid', label: 'Polygonal Pyramid', short: 'Pyramid' },
+  { kind: 'pyramid_frustum', label: 'Pyramid Frustum', short: 'Pyr. Frustum' },
+  { kind: 'cone', label: 'Right Cone', short: 'Cone' },
+  { kind: 'cone_frustum', label: 'Cone Frustum', short: 'Cone Frust.' },
+  { kind: 'sphere', label: 'Sphere', short: 'Sphere' },
+];
+
+export function InspectorSidebar() {
+  const [tab, setTab] = useState<InspectorTab>('solids');
+
+  const solids = useSceneStore((s) => s.solids);
+  const selectedSolidId = useSceneStore((s) => s.selectedSolidId);
+  const viewer = useSceneStore((s) => s.viewer);
+  const sectionPlane = useSceneStore((s) => s.sectionPlane);
+  const drafting = useSceneStore((s) => s.drafting);
+  const transformTarget = useSceneStore((s) => s.transformTarget);
+
+  const addSolid = useSceneStore((s) => s.addSolid);
+  const duplicateSolid = useSceneStore((s) => s.duplicateSolid);
+  const removeSolid = useSceneStore((s) => s.removeSolid);
+  const selectSolid = useSceneStore((s) => s.selectSolid);
+  const toggleSolidVisible = useSceneStore((s) => s.toggleSolidVisible);
+  const updateSolidLabel = useSceneStore((s) => s.updateSolidLabel);
+  const updateSolidParams = useSceneStore((s) => s.updateSolidParams);
+  const updateSolidTransform = useSceneStore((s) => s.updateSolidTransform);
+  const updateViewer = useSceneStore((s) => s.updateViewer);
+  const updateSectionPlane = useSceneStore((s) => s.updateSectionPlane);
+  const updateDrafting = useSceneStore((s) => s.updateDrafting);
+  const setTransformTarget = useSceneStore((s) => s.setTransformTarget);
+
+  const selectedSolid = solids.find((s) => s.id === selectedSolidId) ?? null;
+
+  return (
+    <aside className="w-[312px] shrink-0 h-full bg-white border-r border-slate-200 flex flex-col z-30">
+      {/* Inspector Tab Switcher */}
+      <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50/70 p-1 gap-1">
+        <TabButton
+          active={tab === 'solids'}
+          onClick={() => setTab('solids')}
+          icon={<Box className="w-3.5 h-3.5" />}
+          label="Solids"
+        />
+        <TabButton
+          active={tab === 'viewer'}
+          onClick={() => setTab('viewer')}
+          icon={<Eye className="w-3.5 h-3.5" />}
+          label="Viewer SP"
+        />
+        <TabButton
+          active={tab === 'section'}
+          onClick={() => setTab('section')}
+          icon={<Scissors className="w-3.5 h-3.5" />}
+          label="Section"
+        />
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3 space-y-4">
+        {/* =============================================================== */}
+        {/* TAB 1: SOLIDS & PARAMETRIC DIMENSIONS                           */}
+        {/* =============================================================== */}
+        {tab === 'solids' && (
+          <>
+            {/* Add Solid Library */}
+            <section>
+              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                Add Parametric Solid
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {SOLID_LIBRARY.map((item) => (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    onClick={() => addSolid(item.kind)}
+                    title={item.label}
+                    className="flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-sky-50 hover:border-sky-300 hover:text-sky-800 text-[11px] font-medium text-slate-700 transition-colors"
+                  >
+                    <Plus className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{item.short}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* Scene Hierarchy List */}
+            <section>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                  Scene Solids ({solids.length})
+                </span>
+              </div>
+              <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
+                {solids.length === 0 && (
+                  <div className="text-[11px] text-slate-400 italic py-2 text-center border border-dashed border-slate-200 rounded-md">
+                    No solids in scene. Add one above.
+                  </div>
+                )}
+                {solids.map((s) => {
+                  const selected = s.id === selectedSolidId;
+                  return (
+                    <div
+                      key={s.id}
+                      onClick={() => selectSolid(s.id)}
+                      className={`flex items-center justify-between px-2 py-1.5 rounded-md border cursor-pointer text-[11.5px] transition-colors ${
+                        selected
+                          ? 'bg-sky-50/80 border-sky-300 text-slate-900 font-medium'
+                          : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="truncate flex-1 pr-2">{s.label}</span>
+                      <div
+                        className="flex items-center gap-0.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleSolidVisible(s.id)}
+                          title={s.visible ? 'Hide solid' : 'Show solid'}
+                          className="p-1 rounded hover:bg-slate-200/70 text-slate-500"
+                        >
+                          {s.visible ? (
+                            <Eye className="w-3.5 h-3.5" />
+                          ) : (
+                            <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => duplicateSolid(s.id)}
+                          title="Duplicate solid"
+                          className="p-1 rounded hover:bg-slate-200/70 text-slate-500"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeSolid(s.id)}
+                          title="Delete solid"
+                          className="p-1 rounded hover:bg-rose-100 text-slate-500 hover:text-rose-700"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Selected Solid Inspector */}
+            {selectedSolid && (
+              <>
+                <div className="border-t border-slate-200 pt-3 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                      <Sliders className="w-3.5 h-3.5" />
+                      <span>Dimensions (mm)</span>
+                    </div>
+                    <input
+                      type="text"
+                      value={selectedSolid.label}
+                      onChange={(e) =>
+                        updateSolidLabel(selectedSolid.id, e.target.value)
+                      }
+                      className="w-36 px-2 py-0.5 text-[11.5px] font-medium text-slate-800 border border-slate-200 rounded bg-slate-50 focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+
+                  {/* Polygonal parameters */}
+                  {(selectedSolid.kind === 'prism' ||
+                    selectedSolid.kind === 'pyramid' ||
+                    selectedSolid.kind === 'pyramid_frustum') && (
+                    <div className="space-y-2.5">
+                      <ParamSlider
+                        label="Sides (N)"
+                        value={selectedSolid.params.sides ?? 6}
+                        min={3}
+                        max={12}
+                        step={1}
+                        unit=""
+                        onChange={(v) =>
+                          updateSolidParams(selectedSolid.id, { sides: v })
+                        }
+                      />
+                      <ParamSlider
+                        label="Base Edge (a)"
+                        value={selectedSolid.params.baseEdge ?? 30}
+                        min={6}
+                        max={80}
+                        step={1}
+                        unit="mm"
+                        onChange={(v) =>
+                          updateSolidParams(selectedSolid.id, {
+                            baseEdge: v,
+                            ...(selectedSolid.kind === 'prism' ? { topEdge: v } : {}),
+                          })
+                        }
+                      />
+                      {selectedSolid.kind === 'pyramid_frustum' && (
+                        <ParamSlider
+                          label="Top Edge (a₂)"
+                          value={selectedSolid.params.topEdge ?? 16}
+                          min={4}
+                          max={70}
+                          step={1}
+                          unit="mm"
+                          onChange={(v) =>
+                            updateSolidParams(selectedSolid.id, { topEdge: v })
+                          }
+                        />
+                      )}
+                      <ParamSlider
+                        label="Axis Height (h)"
+                        value={selectedSolid.params.height ?? 65}
+                        min={10}
+                        max={130}
+                        step={1}
+                        unit="mm"
+                        onChange={(v) =>
+                          updateSolidParams(selectedSolid.id, { height: v })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {/* Cone / Cone Frustum / Sphere parameters */}
+                  {(selectedSolid.kind === 'cone' ||
+                    selectedSolid.kind === 'cone_frustum' ||
+                    selectedSolid.kind === 'sphere') && (
+                    <div className="space-y-2.5">
+                      <ParamSlider
+                        label={
+                          selectedSolid.kind === 'sphere'
+                            ? 'Radius (R)'
+                            : 'Base Radius (R₁)'
+                        }
+                        value={selectedSolid.params.baseRadius ?? 28}
+                        min={6}
+                        max={70}
+                        step={1}
+                        unit="mm"
+                        onChange={(v) =>
+                          updateSolidParams(selectedSolid.id, { baseRadius: v })
+                        }
+                      />
+                      {selectedSolid.kind === 'cone_frustum' && (
+                        <ParamSlider
+                          label="Top Radius (R₂)"
+                          value={selectedSolid.params.topRadius ?? 14}
+                          min={2}
+                          max={60}
+                          step={1}
+                          unit="mm"
+                          onChange={(v) =>
+                            updateSolidParams(selectedSolid.id, { topRadius: v })
+                          }
+                        />
+                      )}
+                      {selectedSolid.kind !== 'sphere' && (
+                        <ParamSlider
+                          label="Axis Height (h)"
+                          value={selectedSolid.params.height ?? 70}
+                          min={10}
+                          max={130}
+                          step={1}
+                          unit="mm"
+                          onChange={(v) =>
+                            updateSolidParams(selectedSolid.id, { height: v })
+                          }
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Pivot Mode & Transform */}
+                <div className="border-t border-slate-200 pt-3 space-y-3">
+                  <div>
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+                      Pivot Mode
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          ['base_center', 'Base Ctr'],
+                          ['base_edge', 'Base Edge'],
+                          ['centroid', 'Centroid'],
+                        ] as Array<[PivotMode, string]>
+                      ).map(([mode, lbl]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() =>
+                            updateSolidTransform(selectedSolid.id, {
+                              pivotMode: mode,
+                            })
+                          }
+                          className={`py-1 px-1.5 rounded border text-[10.5px] font-medium transition-colors ${
+                            selectedSolid.transform.pivotMode === mode
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                      Position (HP / VP Coordinates)
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <CompactNumInput
+                        label="X (mm)"
+                        value={selectedSolid.transform.position[0]}
+                        onChange={(x) => {
+                          const [, y, z] = selectedSolid.transform.position;
+                          updateSolidTransform(selectedSolid.id, {
+                            position: [x, y, z],
+                          });
+                        }}
+                      />
+                      <CompactNumInput
+                        label="Abv HP (Y)"
+                        value={selectedSolid.transform.position[1]}
+                        onChange={(y) => {
+                          const [x, , z] = selectedSolid.transform.position;
+                          updateSolidTransform(selectedSolid.id, {
+                            position: [x, y, z],
+                          });
+                        }}
+                      />
+                      <CompactNumInput
+                        label="Frnt VP (Z)"
+                        value={selectedSolid.transform.position[2]}
+                        onChange={(z) => {
+                          const [x, y] = selectedSolid.transform.position;
+                          updateSolidTransform(selectedSolid.id, {
+                            position: [x, y, z],
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                        Rotation (Degrees)
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {[0, 30, 45, 60].map((deg) => (
+                          <button
+                            key={deg}
+                            type="button"
+                            onClick={() => {
+                              const [rx, ry] = selectedSolid.transform.rotationDeg;
+                              updateSolidTransform(selectedSolid.id, {
+                                rotationDeg: [rx, ry, deg],
+                              });
+                            }}
+                            title={`Set Tilt Z = ${deg}°`}
+                            className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-sky-100 text-[10px] font-mono-num text-slate-700"
+                          >
+                            {deg}°
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <CompactNumInput
+                        label="Tilt X°"
+                        value={selectedSolid.transform.rotationDeg[0]}
+                        onChange={(rx) => {
+                          const [, ry, rz] = selectedSolid.transform.rotationDeg;
+                          updateSolidTransform(selectedSolid.id, {
+                            rotationDeg: [rx, ry, rz],
+                          });
+                        }}
+                      />
+                      <CompactNumInput
+                        label="Spin Y°"
+                        value={selectedSolid.transform.rotationDeg[1]}
+                        onChange={(ry) => {
+                          const [rx, , rz] = selectedSolid.transform.rotationDeg;
+                          updateSolidTransform(selectedSolid.id, {
+                            rotationDeg: [rx, ry, rz],
+                          });
+                        }}
+                      />
+                      <CompactNumInput
+                        label="Tilt Z°"
+                        value={selectedSolid.transform.rotationDeg[2]}
+                        onChange={(rz) => {
+                          const [rx, ry] = selectedSolid.transform.rotationDeg;
+                          updateSolidTransform(selectedSolid.id, {
+                            rotationDeg: [rx, ry, rz],
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {/* =============================================================== */}
+        {/* TAB 2: VIRTUAL PSEUDO-VIEWER (STATION POINT)                    */}
+        {/* =============================================================== */}
+        {tab === 'viewer' && (
+          <div className="space-y-4">
+            <div className="rounded-lg bg-sky-50/70 border border-sky-200 p-2.5 text-[11px] text-sky-900 leading-relaxed">
+              Move the Station Point (SP) in 3D or via coordinates below. Every
+              viewport updates in real time to highlight directly visible,
+              self-shadowed, and cast-occluded regions.
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                setTransformTarget(
+                  transformTarget === 'viewer' ? 'solid' : 'viewer'
+                )
+              }
+              className={`w-full py-1.5 px-3 rounded-md text-[11.5px] font-semibold border transition-colors ${
+                transformTarget === 'viewer'
+                  ? 'bg-sky-600 text-white border-sky-600'
+                  : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              {transformTarget === 'viewer'
+                ? 'Active: Dragging Station Point in 3D'
+                : 'Attach 3D Gizmo to Station Point'}
+            </button>
+
+            {/* Viewer Mode */}
+            <div>
+              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+                Sight Mode
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => updateViewer({ mode: 'omnidirectional' })}
+                  className={`py-1.5 px-2 rounded-md border text-[11px] font-medium ${
+                    viewer.mode === 'omnidirectional'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  360° Omnidirectional
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateViewer({ mode: 'cone_fov' })}
+                  className={`py-1.5 px-2 rounded-md border text-[11px] font-medium ${
+                    viewer.mode === 'cone_fov'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Gaze Cone (FOV)
+                </button>
+              </div>
+            </div>
+
+            {/* Viewer Position */}
+            <div className="space-y-2.5">
+              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                Station Point (SP) Position
+              </div>
+              <ParamSlider
+                label="SP X"
+                value={viewer.position[0]}
+                min={-180}
+                max={180}
+                step={1}
+                unit="mm"
+                onChange={(x) =>
+                  updateViewer({
+                    position: [x, viewer.position[1], viewer.position[2]],
+                  })
+                }
+              />
+              <ParamSlider
+                label="SP Height (Y)"
+                value={viewer.position[1]}
+                min={-40}
+                max={180}
+                step={1}
+                unit="mm"
+                onChange={(y) =>
+                  updateViewer({
+                    position: [viewer.position[0], y, viewer.position[2]],
+                  })
+                }
+              />
+              <ParamSlider
+                label="SP Dist VP (Z)"
+                value={viewer.position[2]}
+                min={-120}
+                max={220}
+                step={1}
+                unit="mm"
+                onChange={(z) =>
+                  updateViewer({
+                    position: [viewer.position[0], viewer.position[1], z],
+                  })
+                }
+              />
+            </div>
+
+            {/* Gaze Cone parameters */}
+            {viewer.mode === 'cone_fov' && (
+              <div className="space-y-2.5 border-t border-slate-200 pt-3">
+                <ParamSlider
+                  label="Cone FOV"
+                  value={viewer.fovDeg}
+                  min={20}
+                  max={110}
+                  step={1}
+                  unit="°"
+                  onChange={(fovDeg) => updateViewer({ fovDeg })}
+                />
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                  Aim Target
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <CompactNumInput
+                    label="Aim X"
+                    value={viewer.target[0]}
+                    onChange={(x) =>
+                      updateViewer({
+                        target: [x, viewer.target[1], viewer.target[2]],
+                      })
+                    }
+                  />
+                  <CompactNumInput
+                    label="Aim Y"
+                    value={viewer.target[1]}
+                    onChange={(y) =>
+                      updateViewer({
+                        target: [viewer.target[0], y, viewer.target[2]],
+                      })
+                    }
+                  />
+                  <CompactNumInput
+                    label="Aim Z"
+                    value={viewer.target[2]}
+                    onChange={(z) =>
+                      updateViewer({
+                        target: [viewer.target[0], viewer.target[1], z],
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Highlight Style & Sight Rays */}
+            <div className="space-y-2.5 border-t border-slate-200 pt-3">
+              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                Occluded Region Style
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => updateViewer({ highlightStyle: 'hatch_shadow' })}
+                  className={`py-1.5 px-2 rounded-md border text-[11px] font-medium ${
+                    viewer.highlightStyle === 'hatch_shadow'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Diagonal Hatch
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateViewer({ highlightStyle: 'color_zones' })}
+                  className={`py-1.5 px-2 rounded-md border text-[11px] font-medium ${
+                    viewer.highlightStyle === 'color_zones'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Solid Color Zones
+                </button>
+              </div>
+
+              <label className="flex items-center justify-between py-1 cursor-pointer text-[12px] text-slate-700">
+                <span>Show Sight Rays to Solid</span>
+                <input
+                  type="checkbox"
+                  checked={viewer.showSightRays}
+                  onChange={(e) =>
+                    updateViewer({ showSightRays: e.target.checked })
+                  }
+                  className="rounded border-slate-300 text-sky-600"
+                />
+              </label>
+
+              <label className="flex items-center justify-between py-1 cursor-pointer text-[12px] text-slate-700">
+                <span>Show True Viewer PiP</span>
+                <input
+                  type="checkbox"
+                  checked={drafting.showTrueViewerPiP}
+                  onChange={(e) =>
+                    updateDrafting({ showTrueViewerPiP: e.target.checked })
+                  }
+                  className="rounded border-slate-300 text-sky-600"
+                />
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* =============================================================== */}
+        {/* TAB 3: SECTION CUTTING PLANE & WORKSPACE                        */}
+        {/* =============================================================== */}
+        {tab === 'section' && (
+          <div className="space-y-4">
+            <label className="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
+              <div>
+                <div className="text-[12px] font-semibold text-slate-900">
+                  Cutting / Section Plane
+                </div>
+                <div className="text-[10.5px] text-slate-500">
+                  Slice solids with 45° hatched true section cap
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={sectionPlane.enabled}
+                onChange={(e) =>
+                  updateSectionPlane({ enabled: e.target.checked })
+                }
+                className="h-4 w-4 rounded border-slate-300 text-rose-600"
+              />
+            </label>
+
+            {sectionPlane.enabled && (
+              <div className="space-y-3">
+                <div>
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+                    Plane Orientation
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ['horizontal', '∥ HP'],
+                        ['vertical_vp', '∥ VP'],
+                        ['inclined', 'Inclined'],
+                      ] as const
+                    ).map(([ax, lbl]) => (
+                      <button
+                        key={ax}
+                        type="button"
+                        onClick={() => updateSectionPlane({ axis: ax })}
+                        className={`py-1.5 px-2 rounded-md border text-[11px] font-medium ${
+                          sectionPlane.axis === ax
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <ParamSlider
+                  label={
+                    sectionPlane.axis === 'vertical_vp'
+                      ? 'Dist from VP (Z)'
+                      : 'Cut Height (Y)'
+                  }
+                  value={sectionPlane.positionMm}
+                  min={-20}
+                  max={120}
+                  step={1}
+                  unit="mm"
+                  onChange={(positionMm) => updateSectionPlane({ positionMm })}
+                />
+
+                {sectionPlane.axis === 'inclined' && (
+                  <ParamSlider
+                    label="Plane Tilt Angle"
+                    value={sectionPlane.tiltDeg}
+                    min={-75}
+                    max={75}
+                    step={1}
+                    unit="°"
+                    onChange={(tiltDeg) => updateSectionPlane({ tiltDeg })}
+                  />
+                )}
+
+                <label className="flex items-center justify-between py-1 cursor-pointer text-[12px] text-slate-700">
+                  <span>Flip Kept Half</span>
+                  <input
+                    type="checkbox"
+                    checked={sectionPlane.flip}
+                    onChange={(e) =>
+                      updateSectionPlane({ flip: e.target.checked })
+                    }
+                    className="rounded border-slate-300 text-rose-600"
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="border-t border-slate-200 pt-3 space-y-2">
+              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                3D Reference Planes
+              </div>
+              <label className="flex items-center justify-between py-1 cursor-pointer text-[12px] text-slate-700">
+                <span>Show Horizontal Plane (HP)</span>
+                <input
+                  type="checkbox"
+                  checked={drafting.showHPPlane}
+                  onChange={(e) =>
+                    updateDrafting({ showHPPlane: e.target.checked })
+                  }
+                />
+              </label>
+              <label className="flex items-center justify-between py-1 cursor-pointer text-[12px] text-slate-700">
+                <span>Show Vertical Plane (VP)</span>
+                <input
+                  type="checkbox"
+                  checked={drafting.showVPPlane}
+                  onChange={(e) =>
+                    updateDrafting({ showVPPlane: e.target.checked })
+                  }
+                />
+              </label>
+              <label className="flex items-center justify-between py-1 cursor-pointer text-[12px] text-slate-700">
+                <span>Show 10 mm HP Grid</span>
+                <input
+                  type="checkbox"
+                  checked={drafting.showGrid}
+                  onChange={(e) =>
+                    updateDrafting({ showGrid: e.target.checked })
+                  }
+                />
+              </label>
+            </div>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function TabButton({
+  active,
+  onClick,
+  icon,
+  label,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon: React.ReactNode;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded text-[11.5px] font-semibold transition-colors ${
+        active
+          ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+          : 'text-slate-500 hover:text-slate-800'
+      }`}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
+  );
+}
+
+function ParamSlider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  unit,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  unit: string;
+  onChange: (val: number) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-[11.5px]">
+        <span className="text-slate-600 font-medium">{label}</span>
+        <div className="flex items-center gap-1">
+          <input
+            type="number"
+            value={value}
+            min={min}
+            max={max}
+            step={step}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (Number.isFinite(n)) onChange(n);
+            }}
+            className="w-14 text-right font-mono-num text-[11px] font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 focus:outline-none focus:border-sky-500"
+          />
+          {unit && <span className="text-[10px] text-slate-400 w-5">{unit}</span>}
+        </div>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="cad-slider w-full"
+      />
+    </div>
+  );
+}
+
+function CompactNumInput({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  onChange: (val: number) => void;
+}) {
+  return (
+    <label className="block">
+      <span className="block text-[10px] text-slate-500 mb-0.5 truncate">
+        {label}
+      </span>
+      <input
+        type="number"
+        step={1}
+        value={Math.round(value * 10) / 10}
+        onChange={(e) => {
+          const n = Number(e.target.value);
+          if (Number.isFinite(n)) onChange(n);
+        }}
+        className="w-full font-mono-num text-[11px] font-medium text-slate-900 bg-slate-50 border border-slate-200 rounded px-1.5 py-1 focus:outline-none focus:border-sky-500"
+      />
+    </label>
+  );
+}

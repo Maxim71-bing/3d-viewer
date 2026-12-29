@@ -1,0 +1,79 @@
+export type SolidKind =
+  | 'prism'
+  | 'pyramid'
+  | 'pyramid_frustum'
+  | 'cone'
+  | 'cone_frustum'
+  | 'sphere';
+
+export type PivotMode = 'base_center' | 'centroid' | 'base_edge';
+
+export interface SolidParams {
+  sides?: number;       // 3, 4 = square, 5 = pentagonal, 6 = hexagonal, 8 = octagonal
+  baseEdge?: number;    // mm (polygonal solids)
+  topEdge?: number;     // mm (pyramid frustums)
+  baseRadius?: number;  // mm (cones / spheres)
+  topRadius?: number;   // mm (cone frustums)
+  height?: number;      // mm
+}
+
+export interface SolidTransform {
+  position: [number, number, number];    // [x, heightAboveHP, distInFrontOfVP]
+  rotationDeg: [number, number, number]; // [tiltX, rotY, tiltZ]
+  pivotMode: PivotMode;
+}
+
+export interface SolidEntity {
+  id: string;
+  label: string;
+  kind: SolidKind;
+  params: SolidParams;
+  transform: SolidTransform;
+  visible: boolean;
+}
+
+export interface PseudoViewerState {
+  position: [number, number, number]; // Station Point (SP / CP)
+  target: [number, number, number];   // Aim point (for cone_fov mode)
+  mode: 'omnidirectional' | 'cone_fov';
+  fovDeg: number;                     // Used if cone_fov is enabled
+  showSightRays: boolean;             // Draw visual rays to selected vertices
+  highlightStyle: 'color_zones' | 'hatch_shadow';
+}
+
+export interface SectionPlaneState {
+  enabled: boolean;
+  axis: 'horizontal' | 'vertical_vp' | 'inclined';
+  positionMm: number;  // Offset along active axis (or height above HP for inclined)
+  tiltDeg: number;     // Inclination angle in degrees (for inclined mode)
+  flip: boolean;       // Flip which half is kept
+}
+
+export interface DraftingSettings {
+  showLabels: boolean;
+  showProjectors: boolean;
+  showHiddenEdges: boolean;
+  showShadingIn2D: boolean;
+  useExactVectorHLR: boolean;
+  showTrueViewerPiP: boolean;
+  showHPPlane: boolean;
+  showVPPlane: boolean;
+  showGrid: boolean;
+}
+
+export type TransformTarget = 'solid' | 'viewer' | 'none';
+export type GizmoMode = 'translate' | 'rotate';
+
+export interface SceneSnapshot {
+  solids: SolidEntity[];
+  viewer: PseudoViewerState;
+  sectionPlane: SectionPlaneState;
+  drafting: DraftingSettings;
+}
+
+export interface PresetTemplate {
+  id: string;
+  name: string;
+  subtitle: string;
+  scene: SceneSnapshot;
+}

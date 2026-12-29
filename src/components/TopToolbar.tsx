@@ -1,0 +1,342 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  BookOpen,
+  ChevronDown,
+  Download,
+  Eye,
+  FileCode2,
+  FileText,
+  Layers,
+  Redo2,
+  Sparkles,
+  Tag,
+  Undo2,
+  Upload,
+} from 'lucide-react';
+import { downloadDraftingPDF, downloadDraftingSVG } from '../projection/exportDrafting';
+import { PRESET_TEMPLATES } from '../store/presets';
+import { useSceneStore } from '../store/useSceneStore';
+
+export function TopToolbar() {
+  const solids = useSceneStore((s) => s.solids);
+  const sectionPlane = useSceneStore((s) => s.sectionPlane);
+  const drafting = useSceneStore((s) => s.drafting);
+  const activePresetId = useSceneStore((s) => s.activePresetId);
+
+  const updateDrafting = useSceneStore((s) => s.updateDrafting);
+  const loadPreset = useSceneStore((s) => s.loadPreset);
+  const importSceneJSON = useSceneStore((s) => s.importSceneJSON);
+  const exportSceneJSON = useSceneStore((s) => s.exportSceneJSON);
+
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  // Track zundo temporal undo/redo state reactively
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+
+  useEffect(() => {
+    const syncHistory = () => {
+      const t = useSceneStore.temporal.getState();
+      setCanUndo(t.pastStates.length > 0);
+      setCanRedo(t.futureStates.length > 0);
+    };
+    syncHistory();
+    const unsub = useSceneStore.temporal.subscribe(syncHistory);
+    return unsub;
+  }, []);
+
+  // Keyboard shortcuts: Ctrl+Z / Cmd+Z, Ctrl+Shift+Z / Cmd+Shift+Z
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        e.preventDefault();
+        if (e.shiftKey) {
+          useSceneStore.temporal.getState().redo();
+        } else {
+          useSceneStore.temporal.getState().undo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Close preset dropdown on outside click
+  useEffect(() => {
+    const handleClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setPresetMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleClick);
+    return () => window.removeEventListener('mousedown', handleClick);
+  }, []);
+
+  const flashMsg = (msg: string) => {
+    setStatusMsg(msg);
+    setTimeout(() => setStatusMsg(null), 2600);
+  };
+
+  const handleExportJSON = () => {
+    const json = exportSceneJSON();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'orthosight-scene.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    flashMsg('Scene JSON exported');
+  };
+
+  const handleImportJSON = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = importSceneJSON(String(reader.result ?? ''));
+      flashMsg(res.ok ? 'Scene JSON loaded' : `Import error: ${res.error}`);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const activePreset = PRESET_TEMPLATES.find((p) => p.id === activePresetId);
+
+  return (
+    <header className="h-12 w-full bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2 shrink-0 z-40">
+      {/* Brand + Preset Picker */}
+      <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
+          <div className="w-7 h-7 rounded-md bg-slate-900 text-white flex items-center justify-center font-mono-num text-xs font-bold shadow-xs">
+            ∠1
+          </div>
+          <div className="leading-tight">
+            <div className="text-[13px] font-bold tracking-tight text-slate-900">
+              OrthoSight 3D
+            </div>
+            <div className="text-[10px] text-slate-500 font-medium">
+              First-Angle Projection &amp; Sight Studio
+            </div>
+          </div>
+        </div>
+
+        <span className="h-5 w-px bg-slate-200" />
+
+        {/* Undo / Redo */}
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            disabled={!canUndo}
+            onClick={() => useSceneStore.temporal.getState().undo()}
+            title="Undo (Ctrl+Z)"
+            className="p-1.5 rounded hover:bg-slate-100 disabled:opacity-35 disabled:pointer-events-none text-slate-700 transition-colors"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            disabled={!canRedo}
+            onClick={() => useSceneStore.temporal.getState().redo()}
+            title="Redo (Ctrl+Shift+Z)"
+            className="p-1.5 rounded hover:bg-slate-100 disabled:opacity-35 disabled:pointer-events-none text-slate-700 transition-colors"
+          >
+            <Redo2 className="w-4 h-4" />
+          </button>
+        </div>
+
+        <span className="h-5 w-px bg-slate-200" />
+
+        {/* Preset Problems Dropdown */}
+        <div className="relative" ref={menuRef}>
+          <button
+            type="button"
+            onClick={() => setPresetMenuOpen((o) => !o)}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11.5px] font-medium text-slate-800 transition-colors"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-sky-600" />
+            <span className="max-w-[190px] truncate">
+              {activePreset ? activePreset.name : 'Custom Scene / Presets'}
+            </span>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+          </button>
+
+          {presetMenuOpen && (
+            <div className="absolute left-0 mt-1.5 w-80 rounded-lg bg-white border border-slate-200 shadow-xl py-1.5 z-50">
+              <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Engineering Drawing Presets
+              </div>
+              {PRESET_TEMPLATES.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    loadPreset(preset.id);
+                    setPresetMenuOpen(false);
+                    flashMsg(`Loaded: ${preset.name}`);
+                  }}
+                  className={`w-full text-left px-3 py-2 hover:bg-slate-50 transition-colors border-l-2 ${
+                    preset.id === activePresetId
+                      ? 'border-sky-600 bg-sky-50/50'
+                      : 'border-transparent'
+                  }`}
+                >
+                  <div className="text-[12px] font-semibold text-slate-900">
+                    {preset.name}
+                  </div>
+                  <div className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
+                    {preset.subtitle}
+                  </div>
+                </button>
+              ))}
+              <div className="my-1 border-t border-slate-100" />
+              <div className="px-2 py-1 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleExportJSON();
+                    setPresetMenuOpen(false);
+                  }}
+                  className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-700"
+                >
+                  <Download className="w-3.5 h-3.5" /> Save JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    fileInputRef.current?.click();
+                    setPresetMenuOpen(false);
+                  }}
+                  className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-700"
+                >
+                  <Upload className="w-3.5 h-3.5" /> Load JSON
+                </button>
+              </div>
+            </div>
+          )}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleImportJSON}
+            className="hidden"
+          />
+        </div>
+      </div>
+
+      {/* Center: Drafting & HLR Toggles */}
+      <div className="flex items-center gap-1 shrink-0">
+        <TogglePill
+          active={drafting.showLabels}
+          onClick={() => updateDrafting({ showLabels: !drafting.showLabels })}
+          icon={<Tag className="w-3.5 h-3.5" />}
+          label="Labels"
+        />
+        <TogglePill
+          active={drafting.showProjectors}
+          onClick={() => updateDrafting({ showProjectors: !drafting.showProjectors })}
+          icon={<Layers className="w-3.5 h-3.5" />}
+          label="Projectors"
+        />
+        <TogglePill
+          active={drafting.showHiddenEdges}
+          onClick={() => updateDrafting({ showHiddenEdges: !drafting.showHiddenEdges })}
+          label="Hidden"
+        />
+        <TogglePill
+          active={drafting.showShadingIn2D}
+          onClick={() => updateDrafting({ showShadingIn2D: !drafting.showShadingIn2D })}
+          label="2D Shade"
+        />
+        <TogglePill
+          active={drafting.useExactVectorHLR}
+          onClick={() =>
+            updateDrafting({ useExactVectorHLR: !drafting.useExactVectorHLR })
+          }
+          icon={<Sparkles className="w-3.5 h-3.5" />}
+          label="BVH HLR"
+          accent="emerald"
+        />
+        <TogglePill
+          active={drafting.showTrueViewerPiP}
+          onClick={() =>
+            updateDrafting({ showTrueViewerPiP: !drafting.showTrueViewerPiP })
+          }
+          icon={<Eye className="w-3.5 h-3.5" />}
+          label="Viewer PiP"
+        />
+      </div>
+
+      {/* Right: Vector Exports */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            downloadDraftingSVG(solids, sectionPlane, drafting);
+            flashMsg('Exported SVG');
+          }}
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 shadow-2xs transition-colors whitespace-nowrap"
+        >
+          <FileCode2 className="w-3.5 h-3.5 text-slate-600" />
+          <span>SVG</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            downloadDraftingPDF(solids, sectionPlane, drafting);
+            flashMsg('Exported A4 PDF');
+          }}
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-[11px] font-medium text-white shadow-xs transition-colors whitespace-nowrap"
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>PDF</span>
+        </button>
+      </div>
+
+      {statusMsg && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 text-[11.5px] font-medium text-sky-900 bg-white/95 backdrop-blur border border-sky-300 px-3 py-1 rounded-full shadow-md whitespace-nowrap pointer-events-none">
+          {statusMsg}
+        </div>
+      )}
+    </header>
+  );
+}
+
+function TogglePill({
+  active,
+  onClick,
+  icon,
+  label,
+  accent = 'sky',
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon?: React.ReactNode;
+  label: string;
+  accent?: 'sky' | 'emerald';
+}) {
+  const activeStyle =
+    accent === 'emerald'
+      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+      : 'bg-sky-50 text-sky-800 border-sky-300';
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium whitespace-nowrap transition-colors ${
+        active
+          ? activeStyle
+          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+      }`}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
+  );
+}
