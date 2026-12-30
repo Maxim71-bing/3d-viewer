@@ -795,7 +795,7 @@ export const useSceneStore = create<SceneStoreState>()(
                 ...state.stepsPanel,
                 isOpen: true,
                 activeStepIndex: 1,
-                showAllSteps: true,
+                showAllSteps: false,
                 isPlaying: false,
               },
             }));
@@ -840,22 +840,48 @@ export const useSceneStore = create<SceneStoreState>()(
             }));
 
           const current = get();
+          const nextStepper = parsed.stepper
+            ? { ...DEFAULT_STEPPER_STATE, ...parsed.stepper, activeStageIndex: 0 }
+            : DEFAULT_STEPPER_STATE;
+
+          const stage0 =
+            nextStepper.enabled && nextStepper.stages.length > 0
+              ? nextStepper.stages[0]
+              : null;
+
+          const syncedSolids = stage0
+            ? safeSolids.map((s) =>
+                s.id === stage0.solidId
+                  ? {
+                      ...s,
+                      transform: {
+                        position: [...stage0.transform.position] as [number, number, number],
+                        rotationDeg: [...stage0.transform.rotationDeg] as [number, number, number],
+                        pivotMode: stage0.transform.pivotMode,
+                      },
+                    }
+                  : s
+              )
+            : safeSolids;
+
+          const baseSectionPlane = parsed.sectionPlane
+            ? { ...current.sectionPlane, ...parsed.sectionPlane }
+            : current.sectionPlane;
+
           set({
             workspaceMode: parsed.workspaceMode ?? '3d',
-            solids: safeSolids,
+            solids: syncedSolids,
             viewer: { ...current.viewer, ...parsed.viewer },
-            sectionPlane: parsed.sectionPlane
-              ? { ...current.sectionPlane, ...parsed.sectionPlane }
-              : current.sectionPlane,
+            sectionPlane: stage0?.sectionPlane
+              ? { ...stage0.sectionPlane }
+              : baseSectionPlane,
             drafting: parsed.drafting
               ? { ...current.drafting, ...parsed.drafting }
               : current.drafting,
             isometric: parsed.isometric
               ? { ...current.isometric, ...parsed.isometric }
               : current.isometric,
-            stepper: parsed.stepper
-              ? { ...DEFAULT_STEPPER_STATE, ...parsed.stepper }
-              : DEFAULT_STEPPER_STATE,
+            stepper: nextStepper,
             sheet3D: parsed.perspectiveRig
               ? {
                   ...current.sheet3D,
@@ -865,7 +891,14 @@ export const useSceneStore = create<SceneStoreState>()(
                   },
                 }
               : current.sheet3D,
-            selectedSolidId: safeSolids[0]?.id ?? null,
+            stepsPanel: {
+              ...current.stepsPanel,
+              isOpen: true,
+              activeStepIndex: 1,
+              showAllSteps: false,
+              isPlaying: false,
+            },
+            selectedSolidId: syncedSolids[0]?.id ?? null,
             activePresetId: null,
           });
           return { ok: true };

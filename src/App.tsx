@@ -5,6 +5,8 @@ import { InspectorSidebar } from './components/InspectorSidebar';
 import { StepsGuidePanel } from './components/StepsGuidePanel';
 import { TopToolbar } from './components/TopToolbar';
 import { ViewportWorkspace } from './components/ViewportWorkspace';
+import { useIsMobile } from './hooks/useIsMobile';
+import { MobileStudioShell } from './mobile/MobileStudioShell';
 import { useSceneStore } from './store/useSceneStore';
 
 interface ErrorBoundaryState {
@@ -53,6 +55,15 @@ class WorkspaceErrorBoundary extends Component<
 
 export function App() {
   const workspaceMode = useSceneStore((s) => s.workspaceMode);
+  const { isMobile, isLandscape } = useIsMobile();
+
+  if (isMobile) {
+    return (
+      <WorkspaceErrorBoundary label="Mobile Studio">
+        <MobileStudioShell isLandscape={isLandscape} />
+      </WorkspaceErrorBoundary>
+    );
+  }
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-slate-100 text-slate-900">

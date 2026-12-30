@@ -89,12 +89,15 @@ function buildArcPath(
 
 export function DraftingCanvas2D({
   solvedOverride,
+  compactHud = false,
 }: {
   solvedOverride?: SolvedConstruction2D;
+  compactHud?: boolean;
 } = {}) {
   const storeConstruction2D = useSceneStore((s) => s.construction2D);
   const construction2DSpec = useSceneStore((s) => s.construction2DSpec);
   const stepsPanel = useSceneStore((s) => s.stepsPanel);
+  const updateStepsPanel = useSceneStore((s) => s.updateStepsPanel);
   const construction2D = solvedOverride ?? storeConstruction2D;
 
   const topicKey = solvedOverride
@@ -116,6 +119,16 @@ export function DraftingCanvas2D({
     origPanX: number;
     origPanY: number;
   }>({ active: false, startX: 0, startY: 0, origPanX: 0, origPanY: 0 });
+
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    startMidX: number;
+    startMidY: number;
+    startPanX: number;
+    startPanY: number;
+  } | null>(null);
 
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -169,33 +182,73 @@ export function DraftingCanvas2D({
   }, [construction2D]);
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = {
-      active: true,
-      startX: e.clientX,
-      startY: e.clientY,
-      origPanX: pan.x,
-      origPanY: pan.y,
-    };
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 1) {
+      pinchRef.current = null;
+      dragRef.current = {
+        active: true,
+        startX: e.clientX,
+        startY: e.clientY,
+        origPanX: pan.x,
+        origPanY: pan.y,
+      };
+    } else if (pointersRef.current.size === 2) {
+      dragRef.current.active = false;
+      const [p1, p2] = Array.from(pointersRef.current.values());
+      pinchRef.current = {
+        startDist: Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+        startZoom: zoom,
+        startMidX: (p1.x + p2.x) * 0.5,
+        startMidY: (p1.y + p2.y) * 0.5,
+        startPanX: pan.x,
+        startPanY: pan.y,
+      };
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!dragRef.current.active || !svgRef.current) return;
+    if (!pointersRef.current.has(e.pointerId) || !svgRef.current) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
     const rect = svgRef.current.getBoundingClientRect();
-    const scaleX = (baseViewBox.w / zoom) / Math.max(1, rect.width);
-    const scaleY = (baseViewBox.h / zoom) / Math.max(1, rect.height);
-    const scale = Math.max(scaleX, scaleY);
-    const dx = (e.clientX - dragRef.current.startX) * scale;
-    const dy = (e.clientY - dragRef.current.startY) * scale;
-    setPan({
-      x: dragRef.current.origPanX + dx,
-      y: dragRef.current.origPanY + dy,
-    });
+    const mmPerPx = Math.max(
+      (baseViewBox.w / zoom) / Math.max(1, rect.width),
+      (baseViewBox.h / zoom) / Math.max(1, rect.height)
+    );
+
+    if (pointersRef.current.size === 2 && pinchRef.current) {
+      const [p1, p2] = Array.from(pointersRef.current.values());
+      const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const nextZoom = Math.max(
+        0.25,
+        Math.min(8, pinchRef.current.startZoom * (dist / pinchRef.current.startDist))
+      );
+      const midX = (p1.x + p2.x) * 0.5;
+      const midY = (p1.y + p2.y) * 0.5;
+      const dxMm = (midX - pinchRef.current.startMidX) * mmPerPx;
+      const dyMm = (midY - pinchRef.current.startMidY) * mmPerPx;
+      setZoom(nextZoom);
+      setPan({
+        x: pinchRef.current.startPanX + dxMm,
+        y: pinchRef.current.startPanY + dyMm,
+      });
+    } else if (pointersRef.current.size === 1 && dragRef.current.active) {
+      const dx = (e.clientX - dragRef.current.startX) * mmPerPx;
+      const dy = (e.clientY - dragRef.current.startY) * mmPerPx;
+      setPan({
+        x: dragRef.current.origPanX + dx,
+        y: dragRef.current.origPanY + dy,
+      });
+    }
   };
 
-  const handlePointerUp = () => {
-    dragRef.current.active = false;
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    if (pointersRef.current.size === 0) dragRef.current.active = false;
   };
 
   const resetView = () => {
@@ -211,8 +264,8 @@ export function DraftingCanvas2D({
 
   if (!construction2D) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-slate-50 text-slate-500 text-sm">
-        Select a 2D Construction topic from the left sidebar to begin drafting.
+      <div className="flex-1 h-full flex items-center justify-center bg-slate-50 text-slate-500 text-sm px-4 text-center">
+        Select a 2D Construction topic or load a JSON file to begin drafting.
       </div>
     );
   }
@@ -223,10 +276,12 @@ export function DraftingCanvas2D({
       <svg
         ref={svgRef}
         viewBox={viewBoxStr}
+        style={{ touchAction: 'none' }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onDoubleClick={resetView}
         className="w-full h-full bg-white cursor-grab active:cursor-grabbing"
       >
         <defs>
@@ -302,46 +357,76 @@ export function DraftingCanvas2D({
         })}
       </svg>
 
-      {/* Top-left Sheet Title Pill */}
-      <div className="absolute top-3 left-3 pointer-events-none bg-white/90 backdrop-blur border border-slate-200 rounded-lg px-3 py-1.5 shadow-xs">
-        <div className="text-[11.5px] font-bold text-slate-900">
-          {construction2D.title}
+      {compactHud ? (
+        <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5 z-20">
+          <button
+            type="button"
+            onClick={resetView}
+            className="px-2.5 py-1.5 rounded-lg bg-white/92 backdrop-blur border border-slate-200 shadow-sm text-[11px] font-semibold text-slate-700 active:scale-95"
+          >
+            Fit
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              updateStepsPanel({
+                showAllSteps: !stepsPanel.showAllSteps,
+                isPlaying: false,
+              })
+            }
+            className={`px-2.5 py-1.5 rounded-lg border shadow-sm text-[11px] font-semibold active:scale-95 ${
+              stepsPanel.showAllSteps
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white/92 backdrop-blur text-indigo-700 border-indigo-200'
+            }`}
+          >
+            {stepsPanel.showAllSteps ? 'All' : 'Step'}
+          </button>
         </div>
-        <div className="text-[10px] text-slate-500">
-          {construction2D.subtitle} • 1:1 mm
-        </div>
-      </div>
+      ) : (
+        <>
+          {/* Top-left Sheet Title Pill */}
+          <div className="absolute top-3 left-3 pointer-events-none bg-white/90 backdrop-blur border border-slate-200 rounded-lg px-3 py-1.5 shadow-xs">
+            <div className="text-[11.5px] font-bold text-slate-900">
+              {construction2D.title}
+            </div>
+            <div className="text-[10px] text-slate-500">
+              {construction2D.subtitle} • 1:1 mm
+            </div>
+          </div>
 
-      {/* Bottom-left Zoom / Fit Controls */}
-      <div className="absolute bottom-3 left-3 flex items-center gap-1 bg-white/95 backdrop-blur border border-slate-200 rounded-lg p-1 shadow-sm">
-        <button
-          type="button"
-          onClick={() => setZoom((z) => Math.max(0.25, z / 1.2))}
-          title="Zoom Out"
-          className="p-1.5 rounded hover:bg-slate-100 text-slate-700"
-        >
-          <ZoomOut className="w-3.5 h-3.5" />
-        </button>
-        <span className="px-1.5 text-[10.5px] font-mono-num font-semibold text-slate-700 min-w-[44px] text-center">
-          {(zoom * 100).toFixed(0)}%
-        </span>
-        <button
-          type="button"
-          onClick={() => setZoom((z) => Math.min(8, z * 1.2))}
-          title="Zoom In"
-          className="p-1.5 rounded hover:bg-slate-100 text-slate-700"
-        >
-          <ZoomIn className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={resetView}
-          title="Fit Sheet"
-          className="px-2 py-1 rounded hover:bg-slate-100 text-[10.5px] font-medium text-slate-700 flex items-center gap-1 border-l border-slate-200 ml-0.5"
-        >
-          <Maximize2 className="w-3 h-3" /> Fit
-        </button>
-      </div>
+          {/* Bottom-left Zoom / Fit Controls */}
+          <div className="absolute bottom-3 left-3 flex items-center gap-1 bg-white/95 backdrop-blur border border-slate-200 rounded-lg p-1 shadow-sm">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.25, z / 1.2))}
+              title="Zoom Out"
+              className="p-1.5 rounded hover:bg-slate-100 text-slate-700"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="px-1.5 text-[10.5px] font-mono-num font-semibold text-slate-700 min-w-[44px] text-center">
+              {(zoom * 100).toFixed(0)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(8, z * 1.2))}
+              title="Zoom In"
+              className="p-1.5 rounded hover:bg-slate-100 text-slate-700"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={resetView}
+              title="Fit Sheet"
+              className="px-2 py-1 rounded hover:bg-slate-100 text-[10.5px] font-medium text-slate-700 flex items-center gap-1 border-l border-slate-200 ml-0.5"
+            >
+              <Maximize2 className="w-3 h-3" /> Fit
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
