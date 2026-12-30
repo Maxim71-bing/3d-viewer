@@ -5,21 +5,19 @@ export const ISO_SCALE_FACTOR = Math.sqrt(2 / 3); // ~0.81649658
 const COS30 = Math.cos(Math.PI / 6);
 const SIN30 = 0.5;
 
-export function applyIsoDirection(
-  dx: number,
-  dz: number,
+export function getIsoDirectionSigns(
   direction: IsometricDirection
 ): [number, number] {
   switch (direction) {
     case 'NW':
-      return [-dx, dz];
+      return [-1, 1];
     case 'SE':
-      return [dx, -dz];
+      return [1, -1];
     case 'SW':
-      return [-dx, -dz];
+      return [-1, -1];
     case 'NE':
     default:
-      return [dx, dz];
+      return [1, 1];
   }
 }
 
@@ -34,9 +32,12 @@ export function projectIsoPoint(
   shiftX = 0,
   shiftY = 0
 ): [number, number] {
-  const [dx, dz] = applyIsoDirection(wx - originX, wz - originZ, direction);
-  const u = k * (dx - dz) * COS30 + shiftX;
-  const v = k * (wy - (dx + dz) * SIN30) + shiftY;
+  const [sx, sz] = getIsoDirectionSigns(direction);
+  const dx = wx - originX;
+  const dz = wz - originZ;
+  // Exact match to Three.js OrthographicCamera positioned along (sx, 1, sz) looking at origin
+  const u = k * (sz * dx - sx * dz) * COS30 + shiftX;
+  const v = k * (wy - (sx * dx + sz * dz) * SIN30) + shiftY;
   return [u, v];
 }
 
