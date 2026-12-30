@@ -76,6 +76,7 @@ export const SolidSpecSchema = z.object({
     'cone_frustum',
     'cylinder',
     'sphere',
+    'hemisphere',
   ]),
   label: z.string().optional(),
   sides: z.number().int().min(3).max(12).optional(),
@@ -84,6 +85,7 @@ export const SolidSpecSchema = z.object({
   baseRadius: z.number().positive().optional(),
   topRadius: z.number().positive().optional(),
   height: z.number().positive().optional(),
+  inverted: z.boolean().optional(),
   tiltHP: z.number().min(-90).max(90).optional(),
   rotVP: z.number().min(-180).max(180).optional(),
   positionMm: z.tuple([z.number(), z.number(), z.number()]).nullable().optional(),
@@ -116,6 +118,11 @@ export const SolidConstraintsSchema = z.object({
 });
 
 export const PerspectiveRigSchema = z.object({
+  method: z.enum(['top_front', 'top_side']).optional(),
+  objectBehindPPMm: z.number().optional(),
+  spInFrontOfPPMm: z.number().optional(),
+  spHeightAboveGLMm: z.number().optional(),
+  spOffsetRightOfAxisMm: z.number().optional(),
   spPosition: z.tuple([z.number(), z.number(), z.number()]).optional(),
   mode: z.enum(['omnidirectional', 'cone_fov']).optional(),
   fovDeg: z.number().min(20).max(120).optional(),

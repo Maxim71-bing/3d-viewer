@@ -34,6 +34,10 @@ function describeSolidDimensions(solid: SolidEntity): string {
       return `Right circular cylinder, base Ø${((p.baseRadius ?? 28) * 2).toFixed(0)} mm, axis ${p.height ?? 70} mm`;
     case 'sphere':
       return `Sphere, Ø${((p.baseRadius ?? 24) * 2).toFixed(0)} mm`;
+    case 'hemisphere':
+      return `Hemisphere, Ø${((p.baseRadius ?? 30) * 2).toFixed(0)} mm`;
+    default:
+      return `${solid.kind}`;
   }
 }
 

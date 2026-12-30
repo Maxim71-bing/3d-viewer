@@ -17,6 +17,7 @@ import {
   UnfoldHorizontal,
   Upload,
 } from 'lucide-react';
+import { solveSheet3DDispatch } from '../geometry3dSheets/solveSheet3DDispatch';
 import {
   download2DConstructionPDF,
   download2DConstructionSVG,
@@ -38,6 +39,7 @@ export function TopToolbar() {
   const drafting = useSceneStore((s) => s.drafting);
   const isometric = useSceneStore((s) => s.isometric);
   const stepper = useSceneStore((s) => s.stepper);
+  const sheet3D = useSceneStore((s) => s.sheet3D);
   const activePresetId = useSceneStore((s) => s.activePresetId);
 
   const setWorkspaceMode = useSceneStore((s) => s.setWorkspaceMode);
@@ -368,6 +370,18 @@ export function TopToolbar() {
                 download2DConstructionSVG(construction2D);
                 flashMsg('Exported 2D Construction SVG');
               }
+            } else if (sheet3D.activeSheet !== 'live_3d') {
+              const solved = solveSheet3DDispatch({
+                solids,
+                sectionPlane,
+                stepper,
+                isometric,
+                sheet3D,
+              });
+              if (solved) {
+                download2DConstructionSVG(solved);
+                flashMsg('Exported 3D Construction Sheet SVG');
+              }
             } else {
               downloadDraftingSVG(solids, sectionPlane, drafting, stepper);
               flashMsg('Exported SVG');
@@ -385,6 +399,18 @@ export function TopToolbar() {
               if (construction2D) {
                 download2DConstructionPDF(construction2D);
                 flashMsg('Exported 2D Construction A4 PDF');
+              }
+            } else if (sheet3D.activeSheet !== 'live_3d') {
+              const solved = solveSheet3DDispatch({
+                solids,
+                sectionPlane,
+                stepper,
+                isometric,
+                sheet3D,
+              });
+              if (solved) {
+                download2DConstructionPDF(solved);
+                flashMsg('Exported 3D Construction Sheet A4 PDF');
               }
             } else {
               downloadDraftingPDF(solids, sectionPlane, drafting, stepper);

@@ -5,10 +5,12 @@ import type {
   DraftingSettings,
   GizmoMode,
   IsometricViewSettings,
+  PerspectiveSheetRig,
   ProjectionStage,
   PseudoViewerState,
   SceneSnapshot,
   SectionPlaneState,
+  Sheet3DSettings,
   SolidEntity,
   SolidKind,
   SolidParams,
@@ -118,6 +120,26 @@ export const DEFAULT_STEPPER_STATE: StepperState = {
   animateTransition: true,
 };
 
+export const DEFAULT_PERSPECTIVE_RIG: PerspectiveSheetRig = {
+  method: 'top_front',
+  objectBehindPPMm: 20,
+  spInFrontOfPPMm: 55,
+  spHeightAboveGLMm: 75,
+  spOffsetRightOfAxisMm: 40,
+  sideViewGapMm: 55,
+  showGroundPlaneLabels: true,
+};
+
+export const DEFAULT_SHEET_3D_SETTINGS: Sheet3DSettings = {
+  activeSheet: 'live_3d',
+  layoutMode: 'split_right',
+  isoUseScale: true,
+  showDimensions: true,
+  showStepBadges: true,
+  showConstructionLines: true,
+  perspectiveRig: { ...DEFAULT_PERSPECTIVE_RIG },
+};
+
 function cloneSnapshot(snap: SceneSnapshot): SceneSnapshot {
   return JSON.parse(JSON.stringify(snap)) as SceneSnapshot;
 }
@@ -212,6 +234,16 @@ function defaultSolidForKind(
         visible: true,
       };
       break;
+    case 'hemisphere':
+      base = {
+        id,
+        label: `Hemisphere ${count}`,
+        kind,
+        params: { baseRadius: 30, inverted: true },
+        transform: { position: [xOffset, 0, 55], rotationDeg: [0, 0, 0], pivotMode: 'base_center' },
+        visible: true,
+      };
+      break;
   }
   if (overrideParams) {
     base.params = { ...base.params, ...overrideParams };
@@ -239,6 +271,7 @@ export interface SceneStoreState extends SceneSnapshot {
   gizmoMode: GizmoMode;
   isometric: IsometricViewSettings;
   stepper: StepperState;
+  sheet3D: Sheet3DSettings;
   activePresetId: string | null;
   orthoZoom: number;
   orthoPanX: number;
@@ -259,6 +292,8 @@ export interface SceneStoreState extends SceneSnapshot {
   setTransformTarget: (target: TransformTarget) => void;
   setGizmoMode: (mode: GizmoMode) => void;
   updateIsometric: (patch: Partial<IsometricViewSettings>) => void;
+  updateSheet3D: (patch: Partial<Sheet3DSettings>) => void;
+  updatePerspectiveRig: (patch: Partial<PerspectiveSheetRig>) => void;
   setStepperEnabled: (enabled: boolean) => void;
   setActiveStageIndex: (index: number) => void;
   addProjectionStage: (title?: string, caption?: string) => void;
@@ -308,6 +343,13 @@ export const useSceneStore = create<SceneStoreState>()(
 
       isometric: { ...DEFAULT_ISOMETRIC_SETTINGS, ...(initialCopy.isometric ?? {}) },
       stepper: { ...DEFAULT_STEPPER_STATE, ...(initialCopy.stepper ?? {}) },
+      sheet3D: {
+        ...DEFAULT_SHEET_3D_SETTINGS,
+        perspectiveRig: {
+          ...DEFAULT_PERSPECTIVE_RIG,
+          ...(initialCopy.perspectiveRig ?? {}),
+        },
+      },
       selectedSolidId: initialCopy.solids[0]?.id ?? null,
       transformTarget: 'solid',
       gizmoMode: 'translate',
@@ -316,6 +358,46 @@ export const useSceneStore = create<SceneStoreState>()(
       orthoPanX: 0,
       orthoPanYFront: 42,
       orthoPanYTop: 55,
+
+      updateSheet3D: (patch) =>
+        set((state) => ({
+          sheet3D: { ...state.sheet3D, ...patch },
+          ...(patch.activeSheet !== undefined &&
+          patch.activeSheet !== state.sheet3D.activeSheet
+            ? {
+                stepsPanel: {
+                  ...state.stepsPanel,
+                  activeStepIndex: 1,
+                  isPlaying: false,
+                },
+              }
+            : {}),
+        })),
+
+      updatePerspectiveRig: (patch) =>
+        set((state) => {
+          const nextRig: PerspectiveSheetRig = {
+            ...state.sheet3D.perspectiveRig,
+            ...patch,
+          };
+          const primary = state.solids.find((s) => s.visible) ?? state.solids[0];
+          const solidX = primary?.transform.position[0] ?? 0;
+          const solidZ = primary?.transform.position[2] ?? 55;
+          const halfD =
+            primary?.params.baseRadius ?? (primary?.params.baseEdge ?? 40) * 0.5;
+          const ppZ = solidZ + halfD + nextRig.objectBehindPPMm;
+          return {
+            sheet3D: { ...state.sheet3D, perspectiveRig: nextRig },
+            viewer: {
+              ...state.viewer,
+              position: [
+                solidX + nextRig.spOffsetRightOfAxisMm,
+                nextRig.spHeightAboveGLMm,
+                ppZ + nextRig.spInFrontOfPPMm,
+              ],
+            },
+          };
+        }),
 
       setWorkspaceMode: (workspaceMode) =>
         set((state) => ({
@@ -733,6 +815,7 @@ export const useSceneStore = create<SceneStoreState>()(
             'cone_frustum',
             'cylinder',
             'sphere',
+            'hemisphere',
           ]);
 
           const safeSolids: SolidEntity[] = parsed.solids
@@ -773,6 +856,15 @@ export const useSceneStore = create<SceneStoreState>()(
             stepper: parsed.stepper
               ? { ...DEFAULT_STEPPER_STATE, ...parsed.stepper }
               : DEFAULT_STEPPER_STATE,
+            sheet3D: parsed.perspectiveRig
+              ? {
+                  ...current.sheet3D,
+                  perspectiveRig: {
+                    ...current.sheet3D.perspectiveRig,
+                    ...parsed.perspectiveRig,
+                  },
+                }
+              : current.sheet3D,
             selectedSolidId: safeSolids[0]?.id ?? null,
             activePresetId: null,
           });
@@ -802,6 +894,7 @@ export const useSceneStore = create<SceneStoreState>()(
                 drafting: s.drafting,
                 isometric: s.isometric,
                 stepper: s.stepper,
+                perspectiveRig: s.sheet3D.perspectiveRig,
               };
         return JSON.stringify(snap, null, 2);
       },
@@ -815,6 +908,7 @@ export const useSceneStore = create<SceneStoreState>()(
         drafting: state.drafting,
         isometric: state.isometric,
         stepper: state.stepper,
+        perspectiveRig: state.sheet3D?.perspectiveRig,
       }),
     }
   )

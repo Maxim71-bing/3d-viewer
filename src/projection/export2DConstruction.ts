@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { computeHatchSegments } from '../geometry2d/hatchClip';
 import type {
   CadLayer2D,
   DraftingPrimitive2D,
@@ -11,6 +12,9 @@ const LAYER_STYLES: Record<
 > = {
   xy_line: { stroke: '#0f172a', width: 0.75 },
   final_outline: { stroke: '#111827', width: 0.7 },
+  hidden_outline: { stroke: '#334155', width: 0.45, dasharray: '3 2', pdfDash: [2.6, 1.8] },
+  section_trace: { stroke: '#dc2626', width: 0.65, dasharray: '6 1.5 1 1.5 1 1.5', pdfDash: [5.0, 1.3, 0.8, 1.3, 0.8, 1.3] },
+  hatch: { stroke: '#dc2626', width: 0.28 },
   true_length: { stroke: '#0284c7', width: 0.5 },
   locus: { stroke: '#6366f1', width: 0.3, dasharray: '4 1.5 1 1.5', pdfDash: [3.5, 1.4, 0.8, 1.4] },
   projector: { stroke: '#94a3b8', width: 0.25, dasharray: '1.6 1.6', pdfDash: [1.4, 1.4] },
@@ -193,6 +197,42 @@ function primitiveToSvg(prim: DraftingPrimitive2D): string {
       `<line x1="${ox1.toFixed(2)}" y1="${(-oy1).toFixed(2)}" x2="${ox2.toFixed(2)}" y2="${(-oy2).toFixed(2)}" stroke="#475569" stroke-width="0.3" />` +
       `<text x="${mx.toFixed(2)}" y="${(-my).toFixed(2)}" font-family="monospace" font-size="3.3" font-weight="600" fill="#475569" stroke="#ffffff" stroke-width="1.0" paint-order="stroke" text-anchor="middle">${esc(prim.text)}</text>`;
   }
+  if (prim.kind === 'step_badge') {
+    const accentMap = { emerald: '#059669', indigo: '#4f46e5', rose: '#e11d48' };
+    const fill = accentMap[prim.accent ?? 'emerald'];
+    return `<circle cx="${prim.x.toFixed(2)}" cy="${(-prim.y).toFixed(2)}" r="3.2" fill="${fill}" stroke="#ffffff" stroke-width="0.55" />` +
+      `<text x="${prim.x.toFixed(2)}" y="${(-prim.y).toFixed(2)}" font-family="sans-serif" font-size="3.1" font-weight="700" fill="#ffffff" text-anchor="middle" dominant-baseline="central">${esc(prim.label)}</text>`;
+  }
+  if (prim.kind === 'hatch_region') {
+    const segs = computeHatchSegments(
+      prim.loops,
+      prim.spacingMm ?? 3.2,
+      prim.angleDeg ?? 45
+    );
+    const stroke = prim.stroke ?? '#dc2626';
+    return segs
+      .map(
+        (seg) =>
+          `<line x1="${seg.x1.toFixed(2)}" y1="${(-seg.y1).toFixed(2)}" x2="${seg.x2.toFixed(2)}" y2="${(-seg.y2).toFixed(2)}" stroke="${stroke}" stroke-width="0.28" stroke-linecap="round" />`
+      )
+      .join('');
+  }
+  if (prim.kind === 'callout_leader') {
+    const accentMap = { crimson: '#dc2626', emerald: '#059669', slate: '#334155' };
+    const color = accentMap[prim.accent ?? 'crimson'];
+    const anchor = prim.endX >= prim.elbowX ? 'start' : 'end';
+    const textX = prim.endX + (anchor === 'start' ? 1.5 : -1.5);
+    return `<polyline points="${prim.targetX.toFixed(2)},${(-prim.targetY).toFixed(2)} ${prim.elbowX.toFixed(2)},${(-prim.elbowY).toFixed(2)} ${prim.endX.toFixed(2)},${(-prim.elbowY).toFixed(2)}" fill="none" stroke="${color}" stroke-width="0.38" />` +
+      `<text x="${textX.toFixed(2)}" y="${(-prim.elbowY).toFixed(2)}" font-family="sans-serif" font-size="3.4" font-weight="600" fill="${color}" stroke="#ffffff" stroke-width="1.0" paint-order="stroke" text-anchor="${anchor}" dominant-baseline="middle">${esc(prim.text)}</text>`;
+  }
+  if (prim.kind === 'text_label') {
+    const color = prim.color ?? '#0f172a';
+    const sz = prim.size ?? 3.6;
+    const weight = prim.weight === 'bold' ? '700' : '600';
+    const anchor = prim.anchor ?? 'middle';
+    const rot = prim.angleDeg ? ` transform="rotate(${-prim.angleDeg} ${prim.x.toFixed(2)} ${(-prim.y).toFixed(2)})"` : '';
+    return `<text x="${prim.x.toFixed(2)}" y="${(-prim.y).toFixed(2)}" font-family="monospace" font-size="${sz}" font-weight="${weight}" fill="${color}" stroke="#ffffff" stroke-width="1.0" paint-order="stroke" text-anchor="${anchor}" dominant-baseline="middle"${rot}>${esc(prim.text)}</text>`;
+  }
   return '';
 }
 
@@ -369,6 +409,65 @@ export function download2DConstructionPDF(solved: SolvedConstruction2D) {
         ty((oy1 + oy2) * 0.5 + ny * 2.4),
         { align: 'center' }
       );
+    } else if (prim.kind === 'step_badge') {
+      doc.setLineDashPattern([], 0);
+      const fillMap: Record<'emerald' | 'indigo' | 'rose', [number, number, number]> = {
+        emerald: [5, 150, 105],
+        indigo: [79, 70, 229],
+        rose: [225, 29, 72],
+      };
+      const [rC, gC, bC] = fillMap[prim.accent ?? 'emerald'];
+      doc.setFillColor(rC, gC, bC);
+      doc.circle(tx(prim.x), ty(prim.y), 3.0 * scale, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text(prim.label, tx(prim.x), ty(prim.y) + 1.0, { align: 'center' });
+    } else if (prim.kind === 'hatch_region') {
+      const segs = computeHatchSegments(
+        prim.loops,
+        prim.spacingMm ?? 3.2,
+        prim.angleDeg ?? 45
+      );
+      doc.setLineDashPattern([], 0);
+      doc.setDrawColor(prim.stroke ?? '#dc2626');
+      doc.setLineWidth(0.18);
+      for (const seg of segs) {
+        doc.line(tx(seg.x1), ty(seg.y1), tx(seg.x2), ty(seg.y2));
+      }
+    } else if (prim.kind === 'callout_leader') {
+      doc.setLineDashPattern([], 0);
+      const colMap: Record<'crimson' | 'emerald' | 'slate', string> = {
+        crimson: '#dc2626',
+        emerald: '#059669',
+        slate: '#334155',
+      };
+      const col = colMap[prim.accent ?? 'crimson'];
+      doc.setDrawColor(col);
+      doc.setLineWidth(0.25);
+      doc.line(tx(prim.targetX), ty(prim.targetY), tx(prim.elbowX), ty(prim.elbowY));
+      doc.line(tx(prim.elbowX), ty(prim.elbowY), tx(prim.endX), ty(prim.elbowY));
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(col);
+      const isRight = prim.endX >= prim.elbowX;
+      doc.text(
+        prim.text,
+        tx(prim.endX) + (isRight ? 1.2 : -1.2),
+        ty(prim.elbowY) + 0.8,
+        { align: isRight ? 'left' : 'right' }
+      );
+    } else if (prim.kind === 'text_label') {
+      doc.setLineDashPattern([], 0);
+      doc.setFont('courier', prim.weight === 'bold' ? 'bold' : 'normal');
+      doc.setFontSize(Math.max(6.5, (prim.size ?? 3.6) * 2.1));
+      doc.setTextColor(prim.color ?? '#0f172a');
+      const align =
+        prim.anchor === 'start' ? 'left' : prim.anchor === 'end' ? 'right' : 'center';
+      doc.text(prim.text, tx(prim.x), ty(prim.y) + 0.8, {
+        align,
+        angle: prim.angleDeg ?? 0,
+      });
     }
   }
   doc.setLineDashPattern([], 0);

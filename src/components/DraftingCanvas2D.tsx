@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import { computeHatchSegments } from '../geometry2d/hatchClip';
 import { useSceneStore } from '../store/useSceneStore';
-import type { CadLayer2D, DraftingPrimitive2D } from '../types/construction2d';
+import type {
+  CadLayer2D,
+  DraftingPrimitive2D,
+  SolvedConstruction2D,
+} from '../types/construction2d';
 
 const LAYER_STYLES: Record<
   CadLayer2D,
@@ -9,6 +14,9 @@ const LAYER_STYLES: Record<
 > = {
   xy_line: { stroke: '#0f172a', width: 0.75 },
   final_outline: { stroke: '#111827', width: 0.7 },
+  hidden_outline: { stroke: '#334155', width: 0.45, dasharray: '3 2' },
+  section_trace: { stroke: '#dc2626', width: 0.65, dasharray: '6 1.5 1 1.5 1 1.5' },
+  hatch: { stroke: '#dc2626', width: 0.28 },
   true_length: { stroke: '#0284c7', width: 0.5 },
   locus: { stroke: '#6366f1', width: 0.3, dasharray: '4 1.5 1 1.5' },
   projector: { stroke: '#94a3b8', width: 0.25, dasharray: '1.6 1.6' },
@@ -79,13 +87,19 @@ function buildArcPath(
   return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r.toFixed(2)} ${r.toFixed(2)} 0 ${largeArc} ${svgSweep} ${x2.toFixed(2)} ${y2.toFixed(2)}`;
 }
 
-export function DraftingCanvas2D() {
-  const construction2D = useSceneStore((s) => s.construction2D);
+export function DraftingCanvas2D({
+  solvedOverride,
+}: {
+  solvedOverride?: SolvedConstruction2D;
+} = {}) {
+  const storeConstruction2D = useSceneStore((s) => s.construction2D);
   const construction2DSpec = useSceneStore((s) => s.construction2DSpec);
   const stepsPanel = useSceneStore((s) => s.stepsPanel);
+  const construction2D = solvedOverride ?? storeConstruction2D;
 
-  const topicKey =
-    construction2DSpec.topic === 'conic_curve'
+  const topicKey = solvedOverride
+    ? `override:${solvedOverride.title}`
+    : construction2DSpec.topic === 'conic_curve'
       ? `conic:${construction2DSpec.kind}`
       : construction2DSpec.topic === 'rolling_curve'
         ? `rolling:${construction2DSpec.kind}`
@@ -640,5 +654,156 @@ function PrimitiveNode({
     );
   }
 
+  if (prim.kind === 'step_badge') {
+    const accentMap = {
+      emerald: '#059669',
+      indigo: '#4f46e5',
+      rose: '#e11d48',
+    };
+    const fill = isCurrent
+      ? highlightColor
+      : accentMap[prim.accent ?? 'emerald'];
+    const r = 3.2 * labelScale;
+    return (
+      <g opacity={opacity}>
+        <circle
+          cx={prim.x}
+          cy={-prim.y}
+          r={r}
+          fill={fill}
+          stroke="#ffffff"
+          strokeWidth={0.55 * labelScale}
+        />
+        <text
+          x={prim.x}
+          y={-prim.y}
+          fill="#ffffff"
+          fontSize={(3.1 * labelScale).toFixed(2)}
+          fontFamily="'IBM Plex Sans', sans-serif"
+          fontWeight={700}
+          textAnchor="middle"
+          dominantBaseline="central"
+        >
+          {prim.label}
+        </text>
+      </g>
+    );
+  }
+
+  if (prim.kind === 'hatch_region') {
+    return (
+      <HatchRegionNode
+        prim={prim}
+        isCurrent={isCurrent}
+        opacity={opacity}
+        highlightColor={highlightColor}
+      />
+    );
+  }
+
+  if (prim.kind === 'callout_leader') {
+    const accentMap = {
+      crimson: '#dc2626',
+      emerald: '#059669',
+      slate: '#334155',
+    };
+    const color = isCurrent
+      ? highlightColor
+      : accentMap[prim.accent ?? 'crimson'];
+    const anchor = prim.endX >= prim.elbowX ? 'start' : 'end';
+    const textX = prim.endX + (anchor === 'start' ? 1.5 : -1.5);
+    return (
+      <g opacity={opacity}>
+        <polyline
+          points={`${prim.targetX},${-prim.targetY} ${prim.elbowX},${-prim.elbowY} ${prim.endX},${-prim.elbowY}`}
+          fill="none"
+          stroke={color}
+          strokeWidth={0.38}
+          markerStart="url(#cad-arrow)"
+        />
+        <text
+          x={textX}
+          y={-prim.elbowY}
+          fill={color}
+          stroke="#ffffff"
+          strokeWidth={1.2 * labelScale}
+          paintOrder="stroke"
+          fontSize={(3.4 * labelScale).toFixed(2)}
+          fontFamily="'IBM Plex Sans', sans-serif"
+          fontWeight={600}
+          textAnchor={anchor}
+          dominantBaseline="middle"
+        >
+          {prim.text}
+        </text>
+      </g>
+    );
+  }
+
+  if (prim.kind === 'text_label') {
+    const color = isCurrent ? highlightColor : prim.color ?? '#0f172a';
+    const sz = (prim.size ?? 3.6) * labelScale;
+    const rot = prim.angleDeg ? `rotate(${-prim.angleDeg} ${prim.x} ${-prim.y})` : undefined;
+    return (
+      <g opacity={opacity}>
+        <text
+          x={prim.x}
+          y={-prim.y}
+          fill={color}
+          stroke="#ffffff"
+          strokeWidth={1.2 * labelScale}
+          paintOrder="stroke"
+          fontSize={sz.toFixed(2)}
+          fontFamily="'IBM Plex Mono', monospace"
+          fontWeight={prim.weight === 'bold' ? 700 : 600}
+          textAnchor={prim.anchor ?? 'middle'}
+          dominantBaseline="middle"
+          transform={rot}
+        >
+          {prim.text}
+        </text>
+      </g>
+    );
+  }
+
   return null;
+}
+
+function HatchRegionNode({
+  prim,
+  isCurrent,
+  opacity,
+  highlightColor,
+}: {
+  prim: Extract<DraftingPrimitive2D, { kind: 'hatch_region' }>;
+  isCurrent: boolean;
+  opacity: number;
+  highlightColor: string;
+}) {
+  const segs = useMemo(
+    () =>
+      computeHatchSegments(
+        prim.loops,
+        prim.spacingMm ?? 3.2,
+        prim.angleDeg ?? 45
+      ),
+    [prim.loops, prim.spacingMm, prim.angleDeg]
+  );
+  const stroke = isCurrent ? highlightColor : prim.stroke ?? '#dc2626';
+  return (
+    <g opacity={opacity}>
+      {segs.map((seg, i) => (
+        <line
+          key={`${prim.id}-h-${i}`}
+          x1={seg.x1}
+          y1={-seg.y1}
+          x2={seg.x2}
+          y2={-seg.y2}
+          stroke={stroke}
+          strokeWidth={0.28}
+          strokeLinecap="round"
+        />
+      ))}
+    </g>
+  );
 }

@@ -52,6 +52,7 @@ export function SolidSceneObject({
     solid.params.baseRadius,
     solid.params.topRadius,
     solid.params.height,
+    solid.params.inverted,
     solid.transform.pivotMode,
     solid.id,
   ]);

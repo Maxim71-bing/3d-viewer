@@ -188,6 +188,16 @@ export class PrimitivesBuilder2D {
     return this;
   }
 
+  hiddenLine(
+    stepIndex: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number
+  ): this {
+    return this.line(stepIndex, 'hidden_outline', x1, y1, x2, y2);
+  }
+
   dimension(
     stepIndex: number,
     x1: number,
@@ -210,6 +220,149 @@ export class PrimitivesBuilder2D {
     });
     this.expandBounds(x1, y1);
     this.expandBounds(x2, y2);
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    this.expandBounds(x1 + nx * offset, y1 + ny * offset);
+    this.expandBounds(x2 + nx * offset, y2 + ny * offset);
+    return this;
+  }
+
+  dimHorizontal(
+    stepIndex: number,
+    x1: number,
+    x2: number,
+    y: number,
+    offset: number,
+    text: string
+  ): this {
+    return this.dimension(stepIndex, x1, y, x2, y, offset, text);
+  }
+
+  dimVertical(
+    stepIndex: number,
+    x: number,
+    y1: number,
+    y2: number,
+    offset: number,
+    text: string
+  ): this {
+    return this.dimension(stepIndex, x, y1, x, y2, offset, text);
+  }
+
+  dimAligned(
+    stepIndex: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    offset: number,
+    text: string
+  ): this {
+    return this.dimension(stepIndex, x1, y1, x2, y2, offset, text);
+  }
+
+  stepBadge(
+    stepIndex: number,
+    x: number,
+    y: number,
+    label: string,
+    accent?: 'emerald' | 'indigo' | 'rose'
+  ): this {
+    this.primitives.push({
+      kind: 'step_badge',
+      id: this.nextId('badge'),
+      stepIndex,
+      x,
+      y,
+      label,
+      accent,
+    });
+    this.expandBounds(x - 4, y - 4);
+    this.expandBounds(x + 4, y + 4);
+    return this;
+  }
+
+  hatchRegion(
+    stepIndex: number,
+    loops: Array<Array<[number, number]>>,
+    opts?: { spacingMm?: number; angleDeg?: number; stroke?: string }
+  ): this {
+    if (loops.length === 0) return this;
+    this.primitives.push({
+      kind: 'hatch_region',
+      id: this.nextId('hatch'),
+      stepIndex,
+      loops,
+      spacingMm: opts?.spacingMm,
+      angleDeg: opts?.angleDeg,
+      stroke: opts?.stroke,
+    });
+    for (const loop of loops) {
+      for (const [x, y] of loop) {
+        this.expandBounds(x, y);
+      }
+    }
+    return this;
+  }
+
+  calloutLeader(
+    stepIndex: number,
+    targetX: number,
+    targetY: number,
+    elbowX: number,
+    elbowY: number,
+    endX: number,
+    text: string,
+    accent?: 'crimson' | 'emerald' | 'slate'
+  ): this {
+    this.primitives.push({
+      kind: 'callout_leader',
+      id: this.nextId('call'),
+      stepIndex,
+      targetX,
+      targetY,
+      elbowX,
+      elbowY,
+      endX,
+      text,
+      accent,
+    });
+    this.expandBounds(targetX, targetY);
+    this.expandBounds(elbowX, elbowY);
+    this.expandBounds(endX, elbowY);
+    return this;
+  }
+
+  textLabel(
+    stepIndex: number,
+    x: number,
+    y: number,
+    text: string,
+    opts?: {
+      anchor?: 'start' | 'middle' | 'end';
+      size?: number;
+      weight?: 'normal' | 'bold';
+      color?: string;
+      angleDeg?: number;
+    }
+  ): this {
+    this.primitives.push({
+      kind: 'text_label',
+      id: this.nextId('lbl'),
+      stepIndex,
+      x,
+      y,
+      text,
+      anchor: opts?.anchor,
+      size: opts?.size,
+      weight: opts?.weight,
+      color: opts?.color,
+      angleDeg: opts?.angleDeg,
+    });
+    this.expandBounds(x, y);
     return this;
   }
 

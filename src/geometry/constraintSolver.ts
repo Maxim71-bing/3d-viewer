@@ -52,7 +52,13 @@ export function solveSolidProjectionStages(
 
   let rBot: number;
   let rIn: number;
-  if (solid.kind === 'cone' || solid.kind === 'cone_frustum' || solid.kind === 'sphere') {
+  if (
+    solid.kind === 'cone' ||
+    solid.kind === 'cone_frustum' ||
+    solid.kind === 'cylinder' ||
+    solid.kind === 'sphere' ||
+    solid.kind === 'hemisphere'
+  ) {
     rBot = Math.max(2, solid.params.baseRadius ?? 28);
     rIn = rBot;
   } else {

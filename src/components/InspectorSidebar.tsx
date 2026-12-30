@@ -47,6 +47,7 @@ const SOLID_LIBRARY: Array<{
   { id: 'cone_frustum', kind: 'cone_frustum', label: 'Cone Frustum', short: 'Cone Frust.' },
   { id: 'cylinder', kind: 'cylinder', label: 'Right Cylinder', short: 'Cylinder' },
   { id: 'sphere', kind: 'sphere', label: 'Sphere', short: 'Sphere' },
+  { id: 'hemisphere', kind: 'hemisphere', label: 'Hemisphere', short: 'Hemisphere' },
 ];
 
 export function InspectorSidebar() {
@@ -294,15 +295,16 @@ function SolidsTab() {
                     </div>
                   )}
 
-                  {/* Cone / Cone Frustum / Cylinder / Sphere parameters */}
+                  {/* Cone / Cone Frustum / Cylinder / Sphere / Hemisphere parameters */}
                   {(selectedSolid.kind === 'cone' ||
                     selectedSolid.kind === 'cone_frustum' ||
                     selectedSolid.kind === 'cylinder' ||
-                    selectedSolid.kind === 'sphere') && (
+                    selectedSolid.kind === 'sphere' ||
+                    selectedSolid.kind === 'hemisphere') && (
                     <div className="space-y-2.5">
                       <ParamSlider
                         label={
-                          selectedSolid.kind === 'sphere'
+                          selectedSolid.kind === 'sphere' || selectedSolid.kind === 'hemisphere'
                             ? 'Radius (R)'
                             : 'Base Radius (R₁)'
                         }
@@ -328,7 +330,7 @@ function SolidsTab() {
                           }
                         />
                       )}
-                      {selectedSolid.kind !== 'sphere' && (
+                      {selectedSolid.kind !== 'sphere' && selectedSolid.kind !== 'hemisphere' && (
                         <ParamSlider
                           label="Axis Height (h)"
                           value={selectedSolid.params.height ?? 70}
@@ -340,6 +342,19 @@ function SolidsTab() {
                             updateSolidParams(selectedSolid.id, { height: v })
                           }
                         />
+                      )}
+                      {selectedSolid.kind === 'hemisphere' && (
+                        <label className="flex items-center justify-between py-1 cursor-pointer text-[12px] text-slate-700">
+                          <span>Inverted Bowl (Flat Rim Top)</span>
+                          <input
+                            type="checkbox"
+                            checked={selectedSolid.params.inverted ?? false}
+                            onChange={(e) =>
+                              updateSolidParams(selectedSolid.id, { inverted: e.target.checked })
+                            }
+                            className="rounded border-slate-300 text-sky-600"
+                          />
+                        </label>
                       )}
                     </div>
                   )}
@@ -484,12 +499,18 @@ function SolidsTab() {
 function ViewerTab() {
   const viewer = useSceneStore((s) => s.viewer);
   const drafting = useSceneStore((s) => s.drafting);
+  const sheet3D = useSceneStore((s) => s.sheet3D);
   const transformTarget = useSceneStore((s) => s.transformTarget);
   const gizmoMode = useSceneStore((s) => s.gizmoMode);
   const updateViewer = useSceneStore((s) => s.updateViewer);
   const updateDrafting = useSceneStore((s) => s.updateDrafting);
+  const updateSheet3D = useSceneStore((s) => s.updateSheet3D);
+  const updatePerspectiveRig = useSceneStore((s) => s.updatePerspectiveRig);
   const setTransformTarget = useSceneStore((s) => s.setTransformTarget);
   const setGizmoMode = useSceneStore((s) => s.setGizmoMode);
+  const [rigOpen, setRigOpen] = useState(true);
+
+  const rig = sheet3D.perspectiveRig;
 
   return (
           <div className="space-y-4">
@@ -725,6 +746,101 @@ function ViewerTab() {
                   className="rounded border-slate-300 text-sky-600"
                 />
               </label>
+            </div>
+
+            {/* Visual-Ray Perspective Rig (PP / HL / GL) */}
+            <div className="space-y-2.5 border-t border-slate-200 pt-3">
+              <button
+                type="button"
+                onClick={() => setRigOpen((v) => !v)}
+                className="w-full flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-slate-600 hover:text-slate-900"
+              >
+                <span>Perspective Rig (PP / HL / GL)</span>
+                <span className="text-slate-400">{rigOpen ? '▾' : '▸'}</span>
+              </button>
+
+              {rigOpen && (
+                <div className="space-y-2.5 pt-1">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updatePerspectiveRig({ method: 'top_front' });
+                        updateSheet3D({ activeSheet: 'perspective_sheet' });
+                      }}
+                      className={`py-1 px-2 rounded-md border text-[11px] font-medium ${
+                        rig.method === 'top_front'
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      Top + Front (18.31)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updatePerspectiveRig({ method: 'top_side' });
+                        updateSheet3D({ activeSheet: 'perspective_sheet' });
+                      }}
+                      className={`py-1 px-2 rounded-md border text-[11px] font-medium ${
+                        rig.method === 'top_side'
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      Top + Side (18.32)
+                    </button>
+                  </div>
+
+                  <ParamSlider
+                    label="Object Behind PP"
+                    value={rig.objectBehindPPMm}
+                    min={-20}
+                    max={80}
+                    step={1}
+                    unit="mm"
+                    onChange={(v) => updatePerspectiveRig({ objectBehindPPMm: v })}
+                  />
+                  <ParamSlider
+                    label="SP in Front of PP"
+                    value={rig.spInFrontOfPPMm}
+                    min={15}
+                    max={150}
+                    step={1}
+                    unit="mm"
+                    onChange={(v) => updatePerspectiveRig({ spInFrontOfPPMm: v })}
+                  />
+                  <ParamSlider
+                    label="HL Above GL (SP Y)"
+                    value={rig.spHeightAboveGLMm}
+                    min={10}
+                    max={160}
+                    step={1}
+                    unit="mm"
+                    onChange={(v) => updatePerspectiveRig({ spHeightAboveGLMm: v })}
+                  />
+                  <ParamSlider
+                    label="SP Offset (R+/L-)"
+                    value={rig.spOffsetRightOfAxisMm}
+                    min={-120}
+                    max={120}
+                    step={1}
+                    unit="mm"
+                    onChange={(v) => updatePerspectiveRig({ spOffsetRightOfAxisMm: v })}
+                  />
+                  {rig.method === 'top_side' && (
+                    <ParamSlider
+                      label="Side View Gap (x₁-y₁)"
+                      value={rig.sideViewGapMm}
+                      min={25}
+                      max={120}
+                      step={1}
+                      unit="mm"
+                      onChange={(v) => updatePerspectiveRig({ sideViewGapMm: v })}
+                    />
+                  )}
+                </div>
+              )}
             </div>
           </div>
   );

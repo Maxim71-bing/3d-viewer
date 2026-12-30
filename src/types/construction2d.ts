@@ -20,13 +20,16 @@ export interface VerificationResult {
 }
 
 export type CadLayer2D =
-  | 'xy_line'         // Thick dark solid (0.75 mm) — Reference line X–Y
-  | 'final_outline'   // Bold dark solid (0.70 mm) — Final curve, FV a'b', TV ab
+  | 'xy_line'         // Thick dark solid (0.75 mm) — Reference line X–Y, x1–y1, PP, HL, GL
+  | 'final_outline'   // Bold dark solid (0.70 mm) — Final curve, FV a'b', TV ab, visible edges
+  | 'hidden_outline'  // Medium dark dashed (0.45 mm, dash 3 2) — Hidden edges
+  | 'section_trace'   // Heavy chain dash-dot-dot crimson/cyan (0.65 mm) — VT/HT cutting plane trace
+  | 'hatch'           // Thin 45° red/slate lines (0.28 mm) — Section hatching
   | 'true_length'     // Medium blue/slate solid (0.50 mm) — a'b1', ab2 true length lines
   | 'locus'           // Thin dash-dot (0.30 mm) — Locus of a', b', a, b, center locus
-  | 'projector'       // Very thin dashed (0.25 mm) — Vertical/horizontal projectors
+  | 'projector'       // Very thin dashed (0.25 mm) — Vertical/horizontal projectors & visual rays
   | 'compass_arc'     // Thin curved dashed/solid (0.30 mm) with arrowhead — Compass swings
-  | 'construction'    // Thin gray solid (0.25 mm) — Ordinates, generating circle divisions
+  | 'construction'    // Thin gray/orange solid (0.25 mm) — Ordinates, isometric rhombuses, mitre
   | 'tangent_normal'  // Medium crimson/emerald solid (0.55 mm) — Tangent & Normal at point P
   | 'dimension';      // Thin dimension arrows & value text
 
@@ -106,6 +109,49 @@ export type DraftingPrimitive2D =
       y2: number;
       offset: number;
       text: string;
+    }
+  | {
+      kind: 'step_badge';
+      id: string;
+      stepIndex: number;
+      x: number;
+      y: number;
+      label: string;
+      accent?: 'emerald' | 'indigo' | 'rose';
+    }
+  | {
+      kind: 'hatch_region';
+      id: string;
+      stepIndex: number;
+      loops: Array<Array<[number, number]>>;
+      spacingMm?: number;
+      angleDeg?: number;
+      stroke?: string;
+    }
+  | {
+      kind: 'callout_leader';
+      id: string;
+      stepIndex: number;
+      targetX: number;
+      targetY: number;
+      elbowX: number;
+      elbowY: number;
+      endX: number;
+      text: string;
+      accent?: 'crimson' | 'emerald' | 'slate';
+    }
+  | {
+      kind: 'text_label';
+      id: string;
+      stepIndex: number;
+      x: number;
+      y: number;
+      text: string;
+      anchor?: 'start' | 'middle' | 'end';
+      size?: number;
+      weight?: 'normal' | 'bold';
+      color?: string;
+      angleDeg?: number;
     };
 
 export interface SolvedConstruction2D {

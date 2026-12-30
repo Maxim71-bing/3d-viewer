@@ -16,6 +16,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { generate3DSteps } from '../geometry/steps3DGenerator';
+import { solveSheet3DDispatch } from '../geometry3dSheets/solveSheet3DDispatch';
 import { useSceneStore } from '../store/useSceneStore';
 import type { ConstructionStep, VerificationResult } from '../types/construction2d';
 
@@ -46,6 +47,7 @@ export function StepsGuidePanel() {
   const sectionPlane = useSceneStore((s) => s.sectionPlane);
   const viewer = useSceneStore((s) => s.viewer);
   const isometric = useSceneStore((s) => s.isometric);
+  const sheet3D = useSceneStore((s) => s.sheet3D);
   const selectedSolidId = useSceneStore((s) => s.selectedSolidId);
 
   const updateStepsPanel = useSceneStore((s) => s.updateStepsPanel);
@@ -57,6 +59,20 @@ export function StepsGuidePanel() {
   const [snapHighlight, setSnapHighlight] = useState(false);
 
   const stepRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+
+  const solvedSheet3D = useMemo(
+    () =>
+      workspaceMode === '3d' && sheet3D.activeSheet !== 'live_3d'
+        ? solveSheet3DDispatch({
+            solids,
+            sectionPlane,
+            stepper,
+            isometric,
+            sheet3D,
+          })
+        : null,
+    [workspaceMode, solids, sectionPlane, stepper, isometric, sheet3D]
+  );
 
   const solved3D = useMemo(
     () =>
@@ -87,7 +103,15 @@ export function StepsGuidePanel() {
           results: construction2D.results,
           warnings: construction2D.warnings,
         }
-      : solved3D;
+      : solvedSheet3D
+        ? {
+            title: solvedSheet3D.title,
+            subtitle: solvedSheet3D.subtitle,
+            steps: solvedSheet3D.steps,
+            results: solvedSheet3D.results,
+            warnings: solvedSheet3D.warnings,
+          }
+        : solved3D;
 
   const totalSteps = activeData.steps.length;
   const clampedActiveStep =
@@ -577,7 +601,7 @@ export function StepsGuidePanel() {
                 </div>
               )}
 
-              {step.compassHint && workspaceMode === '2d' && (
+              {step.compassHint && (workspaceMode === '2d' || solvedSheet3D !== null) && (
                 <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-indigo-100/80 text-indigo-800 text-[10px] font-semibold font-mono-num">
                   <Compass className="w-3 h-3" />
                   <span>

@@ -388,6 +388,79 @@ function buildSphere(solid: SolidEntity): BuiltSolidAsset {
   };
 }
 
+function buildHemisphere(solid: SolidEntity): BuiltSolidAsset {
+  const r = Math.max(4, solid.params.baseRadius ?? 30);
+  const inverted = solid.params.inverted ?? false;
+  const segs = 36;
+  const latSegs = 16;
+
+  // Profile in XY (x >= 0) revolved around Y axis
+  const profile: THREE.Vector2[] = [];
+  if (inverted) {
+    // Bowl resting on bottom pole (0, 0) with flat circular rim at y = r
+    for (let i = 0; i <= latSegs; i++) {
+      const phi = -Math.PI * 0.5 + (i * Math.PI * 0.5) / latSegs;
+      profile.push(new THREE.Vector2(r * Math.cos(phi), r + r * Math.sin(phi)));
+    }
+    profile.push(new THREE.Vector2(0, r));
+  } else {
+    // Standard dome resting on flat circular base at y = 0, pole at y = r
+    profile.push(new THREE.Vector2(0, 0));
+    for (let i = 0; i <= latSegs; i++) {
+      const phi = (i * Math.PI * 0.5) / latSegs;
+      profile.push(new THREE.Vector2(r * Math.cos(phi), r * Math.sin(phi)));
+    }
+  }
+
+  const indexed = new THREE.LatheGeometry(profile, segs);
+  const geometry = indexed.toNonIndexed();
+  indexed.dispose();
+  const pivotOffset = getPivotOffset(solid.transform.pivotMode, r, r, r, -r);
+  geometry.translate(pivotOffset.x, pivotOffset.y, pivotOffset.z);
+  geometry.computeVertexNormals();
+
+  const edgesGeometry = new THREE.EdgesGeometry(geometry, 35);
+
+  const rimY = (inverted ? r : 0) + pivotOffset.y;
+  const ringPts: number[] = [];
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i * 2 * Math.PI) / segs;
+    const a1 = ((i + 1) * 2 * Math.PI) / segs;
+    ringPts.push(
+      r * Math.cos(a0) + pivotOffset.x,
+      rimY,
+      r * Math.sin(a0) + pivotOffset.z,
+      r * Math.cos(a1) + pivotOffset.x,
+      rimY,
+      r * Math.sin(a1) + pivotOffset.z
+    );
+  }
+  const wireOverlayGeometry = new THREE.BufferGeometry();
+  wireOverlayGeometry.setAttribute('position', new THREE.Float32BufferAttribute(ringPts, 3));
+
+  return {
+    geometry,
+    edgesGeometry,
+    wireOverlayGeometry,
+    featureVertices: [
+      {
+        id: `${solid.id}-center`,
+        baseLabel: 'o',
+        localPos: new THREE.Vector3(pivotOffset.x, rimY, pivotOffset.z),
+        isTop: inverted,
+      },
+    ],
+    meta: {
+      isConeLike: true,
+      isSphere: false,
+      baseCenterLocal: new THREE.Vector3(pivotOffset.x, pivotOffset.y, pivotOffset.z),
+      topCenterLocal: new THREE.Vector3(pivotOffset.x, pivotOffset.y + r, pivotOffset.z),
+      baseRadius: inverted ? 0 : r,
+      topRadius: inverted ? r : 0,
+    },
+  };
+}
+
 export function buildSolidAsset(solid: SolidEntity): BuiltSolidAsset {
   switch (solid.kind) {
     case 'cube':
@@ -401,6 +474,8 @@ export function buildSolidAsset(solid: SolidEntity): BuiltSolidAsset {
       return buildConeOrFrustum(solid);
     case 'sphere':
       return buildSphere(solid);
+    case 'hemisphere':
+      return buildHemisphere(solid);
     default:
       // Never return undefined on malformed/legacy JSON imports
       return buildPolygonalSolid({ ...solid, kind: 'cube' });

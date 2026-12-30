@@ -150,6 +150,7 @@ export function sanitizeAndApplySolution(raw: unknown): SanitizeResult {
           baseRadius: scaleOpt(s.baseRadius),
           topRadius: scaleOpt(s.topRadius),
           height: scaleOpt(s.height),
+          inverted: s.inverted,
         },
         transform: {
           position: defaultPos,
@@ -222,6 +223,35 @@ export function sanitizeAndApplySolution(raw: unknown): SanitizeResult {
       mode: sol.perspectiveRig.mode ?? store.viewer.mode,
       fovDeg: sol.perspectiveRig.fovDeg ?? store.viewer.fovDeg,
     });
+    const summaryLower = (sol.problemSummary ?? '').toLowerCase();
+    const inferredMethod =
+      sol.perspectiveRig.method ??
+      (summaryLower.includes('side view') ? 'top_side' : 'top_front');
+    store.updatePerspectiveRig({
+      method: inferredMethod,
+      ...(sol.perspectiveRig.objectBehindPPMm != null
+        ? { objectBehindPPMm: sol.perspectiveRig.objectBehindPPMm }
+        : {}),
+      ...(sol.perspectiveRig.spInFrontOfPPMm != null
+        ? { spInFrontOfPPMm: sol.perspectiveRig.spInFrontOfPPMm }
+        : {}),
+      ...(sol.perspectiveRig.spHeightAboveGLMm != null
+        ? { spHeightAboveGLMm: sol.perspectiveRig.spHeightAboveGLMm }
+        : {}),
+      ...(sol.perspectiveRig.spOffsetRightOfAxisMm != null
+        ? { spOffsetRightOfAxisMm: sol.perspectiveRig.spOffsetRightOfAxisMm }
+        : {}),
+    });
+  }
+
+  if (sol.archetype === 'perspective_visual_ray') {
+    store.updateSheet3D({ activeSheet: 'perspective_sheet' });
+  } else if (sol.archetype === 'section_solid') {
+    store.updateSheet3D({ activeSheet: 'ortho_section' });
+  } else if (sol.archetype === 'isometric_combined') {
+    store.updateSheet3D({ activeSheet: 'isometric_sheet' });
+  } else {
+    store.updateSheet3D({ activeSheet: 'live_3d' });
   }
 
   if (sol.openPanels) {

@@ -21,6 +21,7 @@ import {
   type SheetGeometryMetrics,
 } from './DraftingOverlay2D';
 import { PerspOverlay2D } from './PerspOverlay2D';
+import { Sheet3DTabBar, Sheet3DViewport } from './Sheet3DViewport';
 import { SolidSceneObject } from './SolidSceneObject';
 import { TrueShapePanel } from './TrueShapePanel';
 import { usePass1Depth } from './usePass1Depth';
@@ -228,6 +229,7 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
   }, [stepper.enabled, stepper.animateTransition, stepper.activeStageIndex, stepper.stages]);
 
   const workspaceMode = useSceneStore((s) => s.workspaceMode);
+  const sheet3D = useSceneStore((s) => s.sheet3D);
   const { pass1, depthDirtyRef, runPass1Depth } = usePass1Depth({
     solids,
     viewer,
@@ -251,8 +253,20 @@ function SceneController({ refs }: { refs: ViewportRefs }) {
     [refs.perspRef, refs.isoRef, refs.frontRef, refs.topRef, refs.pipRef]
   );
   const layoutDeps = useMemo(
-    () => [isometric.visible, drafting.showTrueViewerPiP, workspaceMode],
-    [isometric.visible, drafting.showTrueViewerPiP, workspaceMode]
+    () => [
+      isometric.visible,
+      drafting.showTrueViewerPiP,
+      workspaceMode,
+      sheet3D.activeSheet,
+      sheet3D.layoutMode,
+    ],
+    [
+      isometric.visible,
+      drafting.showTrueViewerPiP,
+      workspaceMode,
+      sheet3D.activeSheet,
+      sheet3D.layoutMode,
+    ]
   );
   const { rectsRef } = useViewportRects(rectRefsObj, layoutDeps);
 
@@ -1108,6 +1122,7 @@ export function ViewportWorkspace() {
   const isometric = useSceneStore((s) => s.isometric);
   const pipWheelTimerRef = useRef<number | null>(null);
   const stepper = useSceneStore((s) => s.stepper);
+  const sheet3D = useSceneStore((s) => s.sheet3D);
   const transformTarget = useSceneStore((s) => s.transformTarget);
   const gizmoMode = useSceneStore((s) => s.gizmoMode);
   const orthoZoom = useSceneStore((s) => s.orthoZoom);
@@ -1260,7 +1275,7 @@ export function ViewportWorkspace() {
       ro.disconnect();
       window.removeEventListener('resize', measureLayout);
     };
-  }, [measureLayout, isometric.visible]);
+  }, [measureLayout, isometric.visible, sheet3D.activeSheet, sheet3D.layoutMode]);
 
   // Exact BVH HLR computation for Front & Top Views
   const hlrResult: DualHLRResult | null = useMemo(() => {
@@ -1438,7 +1453,7 @@ export function ViewportWorkspace() {
       fEl?.removeEventListener('wheel', onWheel);
       tEl?.removeEventListener('wheel', onWheel);
     };
-  }, [setOrthoCameraView]);
+  }, [setOrthoCameraView, sheet3D.activeSheet]);
 
   const handle2DPointerDown = useCallback(
     (view: 'front' | 'top', e: React.PointerEvent) => {
@@ -1638,12 +1653,15 @@ export function ViewportWorkspace() {
     { mode: 'drafting_2d', label: '2D' },
   ];
 
+  const isFullSheet =
+    sheet3D.activeSheet !== 'live_3d' && sheet3D.layoutMode === 'full_sheet';
+
   return (
     <div className="relative flex-1 h-full overflow-hidden bg-slate-200">
       {/* Shared Single WebGL Context */}
-      <div className="absolute inset-0">
+      <div className={`absolute inset-0 ${isFullSheet ? 'hidden' : ''}`}>
         <Canvas
-          frameloop={workspaceMode === '3d' ? 'always' : 'never'}
+          frameloop={workspaceMode === '3d' && !isFullSheet ? 'always' : 'never'}
           dpr={[1, 2]}
           camera={{ fov: 42, near: 0.5, far: 2000, position: [148, 122, 188] }}
           gl={{ antialias: true, stencil: true, powerPreference: 'high-performance' }}
@@ -1655,7 +1673,11 @@ export function ViewportWorkspace() {
       {/* Multi-Viewport Layout Overlay */}
       <div className="relative z-10 flex w-full h-full pointer-events-none">
         {/* LEFT (~58%): Stacked 3D Perspective + Hideable Isometric View */}
-        <div className="w-[58%] h-full flex flex-col border-r border-slate-300/90 pointer-events-none">
+        <div
+          className={`w-[58%] h-full flex flex-col border-r border-slate-300/90 pointer-events-none ${
+            isFullSheet ? 'hidden' : ''
+          }`}
+        >
           {/* TOP-LEFT: 3D Perspective Workspace */}
           <div
             ref={handlePerspRef}
@@ -2142,95 +2164,106 @@ export function ViewportWorkspace() {
           )}
         </div>
 
-        {/* RIGHT (~42%): First-Angle Orthographic Projection Sheet */}
+        {/* RIGHT (~42% or 100%): First-Angle Orthographic Projection Sheet OR 3D-to-2D Textbook Sheet */}
         <div
           ref={sheetRef}
-          className="relative w-[42%] h-full flex flex-col pointer-events-auto"
+          className={`relative h-full flex flex-col pointer-events-auto ${
+            isFullSheet ? 'w-full' : 'w-[42%]'
+          }`}
         >
-          {/* Front View (Elevation — VP) */}
-          <div
-            ref={frontRef}
-            onPointerDown={(e) => handle2DPointerDown('front', e)}
-            onPointerMove={handle2DPointerMove}
-            onPointerUp={handle2DPointerUp}
-            onPointerCancel={handle2DPointerUp}
-            onDoubleClick={resetOrthoCameraView}
-            title="Drag to pan (X locked to Top View) • Scroll to zoom • Double-click to reset"
-            className="relative flex-1 w-full cursor-grab active:cursor-grabbing"
-          >
-            <div className="pointer-events-none absolute top-2.5 left-3 flex items-center gap-2 z-30">
-              <span className="rounded bg-white/90 border border-slate-200 px-2 py-0.5 text-[10.5px] font-semibold tracking-wider uppercase text-slate-800 shadow-xs">
-                Front View (VP)
-              </span>
-              <span className="font-mono-num text-[10px] text-slate-500 bg-white/80 px-1.5 py-0.5 rounded border border-slate-200/70">
-                {(orthoZoom * 100).toFixed(0)}%
-              </span>
-              {hlrResult && (
-                <span className="font-mono-num text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
-                  BVH HLR {hlrResult.computeMs}ms
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                resetOrthoCameraView();
-              }}
-              className="absolute top-2.5 right-3 z-30 rounded bg-white/90 hover:bg-white border border-slate-200 px-2 py-0.5 text-[10.5px] font-medium text-slate-700 shadow-xs transition-colors"
-            >
-              Fit 2D
-            </button>
-          </div>
+          {sheet3D.activeSheet !== 'live_3d' ? (
+            <Sheet3DViewport />
+          ) : (
+            <>
+              <Sheet3DTabBar />
+              <div className="relative flex-1 flex flex-col min-h-0">
+                {/* Front View (Elevation — VP) */}
+                <div
+                  ref={frontRef}
+                  onPointerDown={(e) => handle2DPointerDown('front', e)}
+                  onPointerMove={handle2DPointerMove}
+                  onPointerUp={handle2DPointerUp}
+                  onPointerCancel={handle2DPointerUp}
+                  onDoubleClick={resetOrthoCameraView}
+                  title="Drag to pan (X locked to Top View) • Scroll to zoom • Double-click to reset"
+                  className="relative flex-1 w-full cursor-grab active:cursor-grabbing"
+                >
+                  <div className="pointer-events-none absolute top-2.5 left-3 flex items-center gap-2 z-30">
+                    <span className="rounded bg-white/90 border border-slate-200 px-2 py-0.5 text-[10.5px] font-semibold tracking-wider uppercase text-slate-800 shadow-xs">
+                      Front View (VP)
+                    </span>
+                    <span className="font-mono-num text-[10px] text-slate-500 bg-white/80 px-1.5 py-0.5 rounded border border-slate-200/70">
+                      {(orthoZoom * 100).toFixed(0)}%
+                    </span>
+                    {hlrResult && (
+                      <span className="font-mono-num text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                        BVH HLR {hlrResult.computeMs}ms
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      resetOrthoCameraView();
+                    }}
+                    className="absolute top-2.5 right-3 z-30 rounded bg-white/90 hover:bg-white border border-slate-200 px-2 py-0.5 text-[10.5px] font-medium text-slate-700 shadow-xs transition-colors"
+                  >
+                    Fit 2D
+                  </button>
+                </div>
 
-          {/* Central Bold X — Y Reference Line Divider */}
-          <div className="relative h-7 w-full bg-[#fafbfd] flex items-center px-3 z-30 border-y border-slate-200/60 select-none">
-            <span className="font-mono-num text-[11px] font-bold text-slate-900 mr-2">X</span>
-            <div className="relative flex-1 h-[2px] bg-slate-900">
-              <span className="absolute -top-4 left-2 text-[9.5px] font-semibold tracking-wider uppercase text-slate-500">
-                VP
-              </span>
-              <span className="absolute top-1.5 left-2 text-[9.5px] font-semibold tracking-wider uppercase text-slate-500">
-                HP
-              </span>
-            </div>
-            <span className="font-mono-num text-[11px] font-bold text-slate-900 ml-2">Y</span>
-          </div>
+                {/* Central Bold X — Y Reference Line Divider */}
+                <div className="relative h-7 w-full bg-[#fafbfd] flex items-center px-3 z-30 border-y border-slate-200/60 select-none">
+                  <span className="font-mono-num text-[11px] font-bold text-slate-900 mr-2">X</span>
+                  <div className="relative flex-1 h-[2px] bg-slate-900">
+                    <span className="absolute -top-4 left-2 text-[9.5px] font-semibold tracking-wider uppercase text-slate-500">
+                      VP
+                    </span>
+                    <span className="absolute top-1.5 left-2 text-[9.5px] font-semibold tracking-wider uppercase text-slate-500">
+                      HP
+                    </span>
+                  </div>
+                  <span className="font-mono-num text-[11px] font-bold text-slate-900 ml-2">Y</span>
+                </div>
 
-          {/* Top View (Plan — HP) */}
-          <div
-            ref={topRef}
-            onPointerDown={(e) => handle2DPointerDown('top', e)}
-            onPointerMove={handle2DPointerMove}
-            onPointerUp={handle2DPointerUp}
-            onPointerCancel={handle2DPointerUp}
-            onDoubleClick={resetOrthoCameraView}
-            title="Drag to pan (X locked to Front View) • Scroll to zoom • Double-click to reset"
-            className="relative flex-1 w-full cursor-grab active:cursor-grabbing"
-          >
-            <div className="pointer-events-none absolute bottom-2.5 left-3 flex items-center gap-2 z-30">
-              <span className="rounded bg-white/90 border border-slate-200 px-2 py-0.5 text-[10.5px] font-semibold tracking-wider uppercase text-slate-800 shadow-xs">
-                Top View (HP)
-              </span>
-              <span className="text-[10px] text-slate-500 bg-white/80 px-1.5 py-0.5 rounded border border-slate-200/70">
-                First-Angle Projection
-              </span>
-            </div>
-          </div>
+                {/* Top View (Plan — HP) */}
+                <div
+                  ref={topRef}
+                  onPointerDown={(e) => handle2DPointerDown('top', e)}
+                  onPointerMove={handle2DPointerMove}
+                  onPointerUp={handle2DPointerUp}
+                  onPointerCancel={handle2DPointerUp}
+                  onDoubleClick={resetOrthoCameraView}
+                  title="Drag to pan (X locked to Front View) • Scroll to zoom • Double-click to reset"
+                  className="relative flex-1 w-full cursor-grab active:cursor-grabbing"
+                >
+                  <div className="pointer-events-none absolute bottom-2.5 left-3 flex items-center gap-2 z-30">
+                    <span className="rounded bg-white/90 border border-slate-200 px-2 py-0.5 text-[10.5px] font-semibold tracking-wider uppercase text-slate-800 shadow-xs">
+                      Top View (HP)
+                    </span>
+                    <span className="text-[10px] text-slate-500 bg-white/80 px-1.5 py-0.5 rounded border border-slate-200/70">
+                      First-Angle Projection
+                    </span>
+                  </div>
+                </div>
 
-          {/* Synchronized SVG Overlay: Projectors, Labels & Exact BVH Vector HLR */}
-          <DraftingOverlay2D
-            solids={solids}
-            sectionPlane={sectionPlane}
-            stepper={stepper}
-            drafting={drafting}
-            orthoZoom={orthoZoom}
-            orthoPanX={orthoPanX}
-            orthoPanYFront={orthoPanYFront}
-            orthoPanYTop={orthoPanYTop}
-            metrics={sheetMetrics}
-            hlrResult={hlrResult}
-          />
+                {/* Synchronized SVG Overlay: Projectors, Labels & Exact BVH Vector HLR */}
+                <DraftingOverlay2D
+                  solids={solids}
+                  sectionPlane={sectionPlane}
+                  stepper={stepper}
+                  drafting={drafting}
+                  orthoZoom={orthoZoom}
+                  orthoPanX={orthoPanX}
+                  orthoPanYFront={orthoPanYFront}
+                  orthoPanYTop={orthoPanYTop}
+                  metrics={sheetMetrics}
+                  hlrResult={hlrResult}
+                />
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>

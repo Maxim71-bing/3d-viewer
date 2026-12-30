@@ -6,7 +6,8 @@ export type SolidKind =
   | 'cone'
   | 'cone_frustum'
   | 'cylinder'
-  | 'sphere';
+  | 'sphere'
+  | 'hemisphere';
 
 export type PivotMode = 'base_center' | 'centroid' | 'base_edge' | 'base_corner';
 
@@ -14,9 +15,10 @@ export interface SolidParams {
   sides?: number;       // 3, 4 = square, 5 = pentagonal, 6 = hexagonal, 8 = octagonal
   baseEdge?: number;    // mm (polygonal solids)
   topEdge?: number;     // mm (pyramid frustums)
-  baseRadius?: number;  // mm (cones / spheres)
+  baseRadius?: number;  // mm (cones / spheres / hemispheres)
   topRadius?: number;   // mm (cone frustums)
   height?: number;      // mm
+  inverted?: boolean;   // For hemisphere: true = dome down / flat rim on top
 }
 
 export interface SolidTransform {
@@ -107,6 +109,7 @@ export interface SceneSnapshot {
   drafting: DraftingSettings;
   isometric?: IsometricViewSettings;
   stepper?: StepperState;
+  perspectiveRig?: PerspectiveSheetRig;
 }
 
 export interface PresetTemplate {
@@ -117,6 +120,34 @@ export interface PresetTemplate {
 }
 
 export type WorkspaceMode = '3d' | '2d';
+
+export type Sheet3DKind =
+  | 'live_3d'
+  | 'ortho_section'
+  | 'isometric_sheet'
+  | 'perspective_sheet';
+
+export type PerspectiveVisualRayMethod = 'top_front' | 'top_side';
+
+export interface PerspectiveSheetRig {
+  method: PerspectiveVisualRayMethod;
+  objectBehindPPMm: number;
+  spInFrontOfPPMm: number;
+  spHeightAboveGLMm: number;
+  spOffsetRightOfAxisMm: number;
+  sideViewGapMm: number;
+  showGroundPlaneLabels: boolean;
+}
+
+export interface Sheet3DSettings {
+  activeSheet: Sheet3DKind;
+  layoutMode: 'split_right' | 'full_sheet';
+  isoUseScale: boolean;
+  showDimensions: boolean;
+  showStepBadges: boolean;
+  showConstructionLines: boolean;
+  perspectiveRig: PerspectiveSheetRig;
+}
 
 export interface StepsPanelState {
   isOpen: boolean;
