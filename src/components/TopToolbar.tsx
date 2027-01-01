@@ -139,18 +139,18 @@ export function TopToolbar() {
   const activePreset = PRESET_TEMPLATES.find((p) => p.id === activePresetId);
 
   return (
-    <header className="h-12 w-full bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2 shrink-0 z-40">
+    <header className="h-12 w-full bg-white border-b border-slate-200 px-2.5 flex items-center justify-between gap-2 shrink-0 z-40">
       {/* Brand + Preset Picker */}
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-md bg-slate-900 text-white flex items-center justify-center font-mono-num text-xs font-bold shadow-xs">
+      <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5">
+          <div className="w-7 h-7 rounded-md bg-slate-900 text-white flex items-center justify-center font-mono-num text-xs font-bold shadow-xs shrink-0">
             ∠1
           </div>
           <div className="leading-tight">
-            <div className="text-[13px] font-bold tracking-tight text-slate-900">
+            <div className="text-[12.5px] font-bold tracking-tight text-slate-900 whitespace-nowrap">
               OrthoSight 3D
             </div>
-            <div className="text-[10px] text-slate-500 font-medium">
+            <div className="hidden 2xl:block text-[10px] text-slate-500 font-medium whitespace-nowrap">
               First-Angle Projection &amp; Sight Studio
             </div>
           </div>
@@ -187,10 +187,10 @@ export function TopToolbar() {
           <button
             type="button"
             onClick={() => setPresetMenuOpen((o) => !o)}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11.5px] font-medium text-slate-800 transition-colors"
+            className="flex items-center gap-1 px-2 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-medium text-slate-800 transition-colors"
           >
-            <BookOpen className="w-3.5 h-3.5 text-sky-600" />
-            <span className="max-w-[190px] truncate">
+            <BookOpen className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+            <span className="max-w-[130px] 2xl:max-w-[190px] truncate">
               {activePreset ? activePreset.name : 'Custom Scene / Presets'}
             </span>
             <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
@@ -260,7 +260,7 @@ export function TopToolbar() {
       </div>
 
       {/* Center: Mode Switcher + 3D Drafting Toggles */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
         <div className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200">
           <button
             type="button"
