@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OrthoSight 3D — Beginner's Interactive Guide</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="./guide.css" />
+  </head>
+  <body>
+    <!-- Sticky Navigation -->
+    <header class="topbar no-print">
+      <div class="topbar-inner">
+        <a class="brand" href="#top">
+          <span class="brand-badge">OS</span>
+          <span>OrthoSight 3D <small>Beginner's Guide</small></span>
+        </a>
+
+        <nav class="chapter-nav" id="chapterNav" aria-label="Chapters"></nav>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-ghost" id="printBtn">
+            Print / Save PDF
+          </button>
+          <a class="btn btn-primary" href="/">Back to App</a>
+        </div>
+      </div>
+    </header>
+
+    <!-- Hero Banner -->
+    <section class="hero" id="top">
+      <div class="container">
+        <span class="eyebrow">First-Angle Projection &amp; 2D/3D Drafting Studio</span>
+        <h1>Learn OrthoSight 3D in 6 Simple Steps</h1>
+        <p class="hero-lead">
+          A visual, beginner-friendly walkthrough of every tool in OrthoSight—from building
+          3D solids and cutting true-shape sections to unfolding surfaces, solving 2D curves,
+          and studying step-by-step on your phone.
+        </p>
+
+        <div class="cheat-sheet" id="cheatSheet" aria-label="First-Angle Notation Cheat Sheet"></div>
+      </div>
+    </section>
+
+    <!-- Chapters Container (Populated by guide.js) -->
+    <main class="container main-content" id="chaptersRoot"></main>
+
+    <!-- Footer -->
+    <footer class="footer container no-print">
+      <p>OrthoSight 3D Interactive Handbook · Designed for First-Angle Engineering Drawing</p>
+      <a class="btn btn-primary" href="/">Launch Studio →</a>
+    </footer>
+
+    <!-- Fullscreen Zoom Lightbox -->
+    <div class="lightbox no-print" id="lightbox" role="dialog" aria-modal="true" hidden>
+      <div class="lightbox-backdrop" data-close-lightbox></div>
+      <div class="lightbox-content">
+        <div class="lightbox-bar">
+          <span id="lightboxCaption"></span>
+          <button type="button" class="btn btn-ghost" data-close-lightbox>Close (Esc)</button>
+        </div>
+        <div class="lightbox-img-wrap">
+          <img id="lightboxImg" src="" alt="" />
+        </div>
+      </div>
+    </div>
+
+    <script src="./guide-data.js"></script>
+    <script src="./guide.js"></script>
+  </body>
+</html>

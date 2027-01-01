@@ -440,6 +440,17 @@ export function TopToolbar() {
           <ListChecks className="w-3.5 h-3.5" />
           <span>Steps</span>
         </button>
+
+        <a
+          href={`${import.meta.env.BASE_URL}guide/index.html`}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Open Beginner's Interactive Guide"
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 text-[11px] font-semibold transition-colors whitespace-nowrap"
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>Guide</span>
+        </a>
       </div>
 
       {statusMsg && (
